@@ -1,0 +1,26 @@
+# Dependencies and build output
+node_modules/
+build/
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/
+.cursor/
+*.swp
+
+# Logs and local settings
+*.log
+.env*
+CLAUDE.md
+settings.local.json
+
+# After Effects auto-saves and lock files
+*.aep-lock
+*Auto-Save*
+
+# Example renders, saved projects, sound-pass working files and downloaded music (never commit Mixkit files)
+examples/*/out/
+examples/*/sound/

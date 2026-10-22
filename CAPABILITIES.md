@@ -1,0 +1,106 @@
+# After Effects MCP — Complete Capability Reference
+
+Everything the server/bridge can do as of this build. Most functionality runs through the `run-script` tool (script name + JSON parameters); commands execute synchronously over a localhost TCP socket to the bridge panel and results return directly from the same call.
+
+Targeting conventions used throughout: comps accept `compName`, `compId`, or `compIndex` (falling back to the active comp); layers accept `layerIndex` or `layerName`; project items accept `itemId` or `itemName`. Prefer ids — they're immune to renames and invisible characters in names. All mutating scripts are wrapped in undo groups, so every action is a single Cmd+Z in AE.
+
+## Dedicated MCP tools
+
+| Tool | Purpose |
+|------|---------|
+| `run-script` | Run any allowlisted script below; executes over the socket and returns the result |
+| `bridge-status` | Health check: `connected` / `busy` / `disconnected`, AE version, round-trip latency, hub/follower role |
+| `render-frame` | Render one frame and return it as an inline PNG image |
+| `start-render` | Render the render queue in the background with aerender; returns a job id |
+| `render-status` / `cancel-render` | Follow or stop a background render job |
+| `get-help` | Usage guide and script list |
+| `create-composition` | Create a comp (also available as the `createComposition` script) |
+
+## Project inspection
+
+- `getProjectInfo` — project name/path, item counts, bit depth, active comp metadata
+- `listCompositions` — all comps with id, size, duration, frame rate, layer count
+- `listProjectItems` — every item (comps, footage, solids, folders) with ids and parent folders; filter by `type`
+- `listFootage` — footage sources with frame rates, still/file flags
+- `getLayerInfo` — layers of the active comp (name, index, position, timing, 3D, lock state)
+- `getLayerBounds` — comp-space bounding box of any layer (parenting/rotation/scale-proof): axis-aligned `bounds`, `center`, the four transformed `compCorners`, and raw `sourceRect`; optional `time` and `includeExtents`
+
+## Compositions
+
+- `createComposition` — name, size, pixel aspect, duration, frame rate, background color
+- `duplicateComposition` — shallow duplicate, optional rename and filing into a project folder
+- `setCompositionProperties` — duration, frame rate, dimensions, and work area (`workAreaStart`, `workAreaDuration`, or `workAreaEnd`, in seconds)
+
+## Footage & sources
+
+- `importFootage` — import single files, batches (`paths`), or image sequences (`sequence`, `forceAlphabetical`); optionally file into a project folder (created if missing)
+- `addFootageToComp` — drop any project item into a comp as a layer, with position, scale, start time, duration, layer name, top/bottom placement
+- `setLayerSource` — swap one layer's source to another project item or straight from a file path (auto-imports); only that layer changes; `fixExpressions` supported
+- `replaceFootageFile` — repoint a footage item at a different file or sequence on disk; every comp using it updates; optional rename
+- `conformFootageFrameRate` — set Interpret Footage frame rate across sources, filterable by current rate or ids
+
+## Layer creation
+
+- `createTextLayer` — text, font, size, color, position, alignment, timing
+- `createShapeLayer` — rectangle, ellipse, polygon, star; fill, stroke, size, points, timing
+- `createSolidLayer` — solids and adjustment layers, any size/color
+- `createCamera` — one- or two-node cameras with zoom, position, point of interest
+
+## Layer management
+
+- `setLayerProperties` — position, scale, rotation (2D/3D-aware), opacity, timing, enabled, blend mode (17 modes), track matte type, 3D flag; on text layers also text content, font, size, fill color
+- `batchSetLayerProperties` — the same across many layers in one call
+- `duplicateLayer` / `deleteLayer` — by index or name, optional rename
+- `setLayerMask` — create or modify masks from point paths or rect shorthand; modes (add/subtract/intersect/lighten/darken/difference/none), feather, opacity, expansion, naming
+
+## Animation
+
+- `setLayerKeyframe` — keyframe any transform, effect, or text property at a given time
+- `setLayerExpression` — set or remove expressions on transform, effect (including effect sub-properties), or text properties
+
+## Effects
+
+- `applyEffect` — by display name, match name (reliable), or `.ffx` preset file; with initial parameter values
+- `applyEffectTemplate` — one-call presets: `gaussian-blur`, `directional-blur`, `color-balance`, `brightness-contrast`, `curves`, `glow`, `drop-shadow`, plus chains `cinematic-look` and `text-pop`, all customizable
+- `bridgeTestEffects` — sanity-check effect application
+
+## Project organization
+
+- `moveItemsToFolder` — move any existing items (single or batch, by id or name) into a folder (created if missing), to another folder by id, or back to root; guards against folder-into-own-subtree moves
+- Folder filing also available inline via `folderName` on `importFootage` and `duplicateComposition`
+
+## Render queue
+
+- `addToRenderQueue` — queue any comp with: Render Settings template, Output Module template, output file path, time span (`workArea`, `fullComp`, or custom `{start, duration}`), plus granular `renderSettings`/`outputSettings` key-value overrides; response lists all templates available on the system
+- `listRenderQueue` — items with status, time spans, output modules/paths, AME availability
+- `removeRenderQueueItem` — by index
+- `startRender` — render everything queued or a subset (`itemIndices`) in the background with aerender (same as the `start-render` tool; renders the saved project file, `saveProject: true` saves first). `inProcess: true` renders inside AE instead (blocks the UI and bridge until done, server waits up to 5 minutes); `queueInAME: true` hands the queue to Adobe Media Encoder
+
+## Text layout
+
+All of these measure real on-screen bounds (parenting, scale and rotation included). Targets: `to: "comp" | "box" | "layer" | "selection"`, `box {left, top, width, height}`, `targetLayer`, `safeArea: "title" | "action"`, `margin`. Layers: `layerIndices` / `layerNames` / `layerIndex` / `layerName`, or the current selection.
+
+- `alignLayers` — `horizontal: left|center|right`, `vertical: top|middle|bottom`; `asGroup` aligns the layers as one block
+- `distributeLayers` — even spacing along `axis`, between the outer layers or across a target box; or a fixed `gap`
+- `setAnchorPoint` — move the anchor to `center`, a corner or an edge midpoint (or `point`) without moving the layer (2D layers)
+- `fitTextToBox` — largest font size that fits (`mode: fit|shrink|width|height`, `minFontSize`, `maxFontSize`), then aligns inside the box. Manual leading scales with the size
+- `layoutTextStack` — modular type scale (`ratio`, `levels`, `baseFontSize`, `gap` in em), stacked and scaled to fit (`fill: true` also grows). Non-text layers are stacked at their size
+- `warpText` — `style: arc|arcLower|arcUpper|arch|bulge|shellLower|shellUpper|flag|wave|fish|rise|fisheye|inflate|twist|squeeze`, `bend`, distortions, `axis`. Wraps the text in a precomp fitted to it so the warp follows the text; calling again updates it; `remove: true` deletes the warp
+- `textOnPath` — `shape: arc|circle|wave|points`, `side: top|bottom`, `radius` or `span`, `center`, `amplitude`/`wavelength`, `points`, `perpendicular`, `forceAlignment`, margins, `keep: center|top|bottom|none`; `remove: true` detaches it
+
+## Bridge & infrastructure
+
+- Dockable panel (Window > mcp-bridge-auto.jsx) with floating-window fallback, live status and capped command log
+- Panel polls every 40–120 ms; results matched to commands by unique id; `run-script` returns output directly
+- Multi-session: the first MCP server is the bridge hub, later ones forward through it, and one takes over if the hub exits
+- Commands carry deadlines: anything that can't reach AE in time is dropped and never runs later
+- All results are structured JSON with timestamps and executed-command echo
+- Panel connects out to the server over localhost TCP (ports 8790–8794); `~/Documents/ae-mcp-bridge/` holds only `port.json` and the synced command pack
+
+## Known limitations
+
+- On AE 26.5, reading or setting a paragraph text box's size (`boxTextSize`) can throw; text fitting measures glyph bounds instead
+- `render-frame` output is transparent where no layer covers the frame
+- Codec-specific dialogs (e.g. H.264 bitrate UIs) aren't scriptable — use saved Output Module templates or AME handoff
+- `duplicateComposition` is shallow: nested comp layers still reference the originals (use `setLayerSource` to swap per duplicate)
+- One command runs in AE at a time (commands from several sessions are queued by the hub); `startRender` with `inProcess: true` freezes AE and the bridge for the duration
