@@ -11,6 +11,7 @@ Targeting conventions used throughout: comps accept `compName`, `compId`, or `co
 | `run-script` | Run any allowlisted script below; executes over the socket and returns the result |
 | `bridge-status` | Health check: `connected` / `busy` / `disconnected`, AE version, round-trip latency, hub/follower role |
 | `render-frame` | Render one frame and return it as an inline PNG image |
+| `preview-motion` | Render frames across a time range (evenly, or at each move's anticipation / fastest / overshoot / settle frames) and return ONE contact-sheet image plus a value/speed graph of the animated properties |
 | `start-render` | Render the render queue in the background with aerender; returns a job id |
 | `render-status` / `cancel-render` | Follow or stop a background render job |
 | `get-help` | Usage guide and script list |
@@ -63,6 +64,11 @@ Targeting conventions used throughout: comps accept `compName`, `compId`, or `co
 - `applyEffect` — by display name, match name (reliable), or `.ffx` preset file; with initial parameter values
 - `applyEffectTemplate` — one-call presets: `gaussian-blur`, `directional-blur`, `color-balance`, `brightness-contrast`, `curves`, `glow`, `drop-shadow`, plus chains `cinematic-look` and `text-pop`, all customizable
 - `bridgeTestEffects` — sanity-check effect application
+
+## Motion quality
+
+- `listAnimatedProperties` — animated properties of a comp (transform first, then effects, text animators, shape and mask properties), with key counts and expression flags; `max`, `layerNames`
+- `lintMotion` — measures every transform move from sampled values (expressions included) and flags what makes animation feel flat: `constantSpeed` (linear, no acceleration), `simultaneousStart` (3+ layers start on one frame), `uniformTiming` (every move the same length), `noOvershoot`, `staticBackground` / `backgroundStops` (full-frame bottom layers that never move or stop for `backgroundIdleSeconds`), `shortTextHold` (text not held 0.4 s + 0.06 s per word), `tooFast`, `missingMotionBlur`. Returns issues with fixes plus a move list (frames, peak-to-mean speed, overshoot). Options: `start`, `end`, `range: "workArea"`, `layerNames`, `maxSamples` (400), `minMoveFrames` (4), `backgroundIdleSeconds` (1.5), `staggerMinLayers` (3)
 
 ## Project organization
 

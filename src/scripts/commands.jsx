@@ -3384,4 +3384,400 @@
     });
 
 
+    // ==================== MOTION QUALITY PACK ====================
+    // Shared sampling for listAnimatedProperties / lintMotion. Everything here reads the
+    // project only; nothing is changed.
+
+    var TRANSFORM_KIND = {
+        "ADBE Position": "position", "ADBE Position_0": "position", "ADBE Position_1": "position", "ADBE Position_2": "position",
+        "ADBE Scale": "scale", "ADBE Rotate Z": "rotation", "ADBE Rotate X": "rotation", "ADBE Rotate Y": "rotation",
+        "ADBE Orientation": "rotation", "ADBE Opacity": "opacity"
+    };
+    // Below this per-frame change a property counts as still (px, %, degrees, %)
+    var STILL_PER_FRAME = { position: 0.5, scale: 0.2, rotation: 0.1, opacity: 0.5, other: 0.0001 };
+
+    function propIsAnimated(p) {
+        try {
+            if (p.propertyType !== PropertyType.PROPERTY) { return false; }
+            if (p.numKeys > 0) { return true; }
+            if (p.expressionEnabled && p.expression && p.expression !== "") { return true; }
+        } catch (e) {}
+        return false;
+    }
+
+    function numericValue(v) {
+        if (typeof v === "number") { return [v]; }
+        if (v && v.length !== undefined && typeof v[0] === "number") {
+            var out = [];
+            for (var i = 0; i < v.length; i++) { out.push(v[i]); }
+            return out;
+        }
+        return null;
+    }
+
+    // Animated properties of a layer, transform first: [{prop, path, kind}]
+    function animatedTracks(layer, maxOther) {
+        var tracks = [];
+        var tg = null;
+        try { tg = layer.property("ADBE Transform Group"); } catch (e0) {}
+        if (tg) {
+            for (var i = 1; i <= tg.numProperties; i++) {
+                var p = tg.property(i);
+                var kind = TRANSFORM_KIND[p.matchName];
+                if (!kind) { continue; }
+                try { if (p.matchName === "ADBE Position" && p.dimensionsSeparated) { continue; } } catch (eS) {}
+                try { if (!p.enabled && p.matchName.indexOf("ADBE Position_") === 0) { continue; } } catch (eE) {}
+                if (propIsAnimated(p)) { tracks.push({ prop: p, path: ["Transform", p.name], kind: kind }); }
+            }
+        }
+        var others = [];
+        var groups = ["ADBE Effect Parade", "ADBE Text Properties", "ADBE Root Vectors Group", "ADBE Mask Parade"];
+        for (var g = 0; g < groups.length; g++) {
+            var grp = null;
+            try { grp = layer.property(groups[g]); } catch (eG) {}
+            if (grp) { collectAnimated(grp, [grp.name], others, maxOther); }
+        }
+        for (var o = 0; o < others.length; o++) { tracks.push(others[o]); }
+        return tracks;
+    }
+
+    function collectAnimated(group, path, out, max) {
+        if (out.length >= max) { return; }
+        for (var i = 1; i <= group.numProperties && out.length < max; i++) {
+            var p = group.property(i);
+            if (p.propertyType === PropertyType.PROPERTY) {
+                var numeric = false;
+                try {
+                    var vt = p.propertyValueType;
+                    numeric = (vt === PropertyValueType.OneD || vt === PropertyValueType.TwoD || vt === PropertyValueType.ThreeD ||
+                        vt === PropertyValueType.TwoD_SPATIAL || vt === PropertyValueType.ThreeD_SPATIAL || vt === PropertyValueType.COLOR);
+                } catch (eV) {}
+                if (numeric && propIsAnimated(p)) { out.push({ prop: p, path: path.concat([p.name]), kind: "other" }); }
+            } else {
+                collectAnimated(p, path.concat([p.name]), out, max);
+            }
+        }
+    }
+
+    // Sample a track over [a, b] every `step` s; returns {times, values, speeds} (speed per second)
+    function sampleTrack(track, a, b, step) {
+        var times = [], values = [];
+        for (var t = a; t <= b + step * 0.001; t += step) {
+            var v = null;
+            try { v = numericValue(track.prop.valueAtTime(t, false)); } catch (e) {}
+            if (!v) { return null; }
+            times.push(t); values.push(v);
+        }
+        var speeds = [];
+        for (var i = 0; i < values.length - 1; i++) {
+            var d = 0;
+            for (var k = 0; k < values[i].length; k++) { var dd = values[i + 1][k] - values[i][k]; d += dd * dd; }
+            speeds.push(Math.sqrt(d) / step);
+        }
+        return { times: times, values: values, speeds: speeds };
+    }
+
+    // Moves of a track: runs where it changes faster than the threshold, with a spring's or an
+    // exponential ease's settling wiggles merged into the move they finish.
+    // Returns [{start, end, samples, peak, mean, overshoot}]
+    function findMoves(s, thresholdPerSec, step) {
+        var n = s.speeds.length;
+        var runs = [];
+        var i = 0;
+        while (i < n) {
+            if (s.speeds[i] <= thresholdPerSec) { i++; continue; }
+            var j = i;
+            while (j + 1 < n && s.speeds[j + 1] > thresholdPerSec) { j++; }
+            runs.push([i, j]);
+            i = j + 1;
+        }
+        function pathLen(r) { var d = 0; for (var k = r[0]; k <= r[1]; k++) { d += s.speeds[k] * step; } return d; }
+        var mergeGap = Math.max(2, Math.round((6 / 30) / step));   // ~6 frames at 30 fps
+        var merged = [];
+        for (var r = 0; r < runs.length; r++) {
+            var last = merged.length ? merged[merged.length - 1] : null;
+            if (last && runs[r][0] - last.range[1] - 1 <= mergeGap && pathLen(runs[r]) <= 0.35 * last.len) {
+                last.range[1] = runs[r][1];
+                last.len += pathLen(runs[r]);
+            } else {
+                merged.push({ range: [runs[r][0], runs[r][1]], len: pathLen(runs[r]) });
+            }
+        }
+        var moves = [];
+        for (var q = 0; q < merged.length; q++) {
+            var a = merged[q].range[0], b = merged[q].range[1];
+            var peak = 0, sum = 0;
+            for (var k2 = a; k2 <= b; k2++) { if (s.speeds[k2] > peak) { peak = s.speeds[k2]; } sum += s.speeds[k2]; }
+            var count = b - a + 1;
+            var v0 = s.values[a], v1 = s.values[b + 1];
+            var maxP = 1, span2 = 0;
+            for (var d = 0; d < v0.length; d++) { span2 += (v1[d] - v0[d]) * (v1[d] - v0[d]); }
+            if (span2 > 0) {
+                for (var m = a; m <= b + 1; m++) {
+                    var dot = 0;
+                    for (var d2 = 0; d2 < v0.length; d2++) { dot += (s.values[m][d2] - v0[d2]) * (v1[d2] - v0[d2]); }
+                    if (dot / span2 > maxP) { maxP = dot / span2; }
+                }
+            }
+            moves.push({ start: s.times[a], end: s.times[b + 1], samples: count, peak: peak, mean: sum / count, overshoot: maxP - 1 });
+        }
+        return moves;
+    }
+
+    function r3(x) { return Math.round(x * 1000) / 1000; }
+
+    function analysisWindow(comp, args) {
+        var a = (args.start !== undefined && args.start !== null) ? args.start : 0;
+        var b = (args.end !== undefined && args.end !== null) ? args.end : comp.duration;
+        if (args.range === "workArea") { a = comp.workAreaStart; b = comp.workAreaStart + comp.workAreaDuration; }
+        var maxSamples = args.maxSamples || 400;
+        var step = Math.max(comp.frameDuration, (b - a) / maxSamples);
+        return { a: a, b: b, step: step };
+    }
+
+    function pickLayers(comp, args) {
+        var out = [];
+        for (var i = 1; i <= comp.numLayers; i++) {
+            var l = comp.layer(i);
+            if (args.layerNames && args.layerNames.length) {
+                var hit = false;
+                for (var n = 0; n < args.layerNames.length; n++) { if (args.layerNames[n] === l.name) { hit = true; } }
+                if (!hit) { continue; }
+            }
+            if (!l.enabled) { continue; }
+            try { if (l.guideLayer) { continue; } } catch (eG) {}
+            if (typeof LightLayer !== "undefined" && l instanceof LightLayer) { continue; }
+            out.push(l);
+        }
+        return out;
+    }
+
+    // { comp..., layerNames?, max (default 12) } — the animated properties worth graphing, transform first
+    reg("listAnimatedProperties", function (args) {
+        var comp = needComp(args);
+        var max = args.max || 12;
+        var layers = pickLayers(comp, args);
+        var out = [];
+        var order = { position: 0, scale: 1, rotation: 2, opacity: 3, other: 4 };
+        for (var i = 0; i < layers.length; i++) {
+            var tracks = animatedTracks(layers[i], 4);
+            for (var t = 0; t < tracks.length; t++) {
+                out.push({ layerName: layers[i].name, layerIndex: layers[i].index, path: tracks[t].path, kind: tracks[t].kind,
+                    numKeys: tracks[t].prop.numKeys, expression: !!(tracks[t].prop.expressionEnabled && tracks[t].prop.expression) });
+            }
+        }
+        out.sort(function (x, y) { return (order[x.kind] - order[y.kind]) || (x.layerIndex - y.layerIndex); });
+        if (out.length > max) { out = out.slice(0, max); }
+        return ok({ composition: comp.name, frameRate: comp.frameRate, duration: comp.duration,
+            workAreaStart: comp.workAreaStart, workAreaEnd: comp.workAreaStart + comp.workAreaDuration, properties: out });
+    });
+
+    // { comp..., start?, end?, range?: "workArea", layerNames?, maxSamples (400), minMoveFrames (4),
+    //   backgroundIdleSeconds (1.5), staggerMinLayers (3) }
+    // Flags what makes animation feel flat: constant-speed moves, everything starting on one frame,
+    // identical durations, backgrounds that stop, text that isn't held long enough, no overshoot anywhere.
+    reg("lintMotion", function (args) {
+        var comp = needComp(args);
+        var win = analysisWindow(comp, args);
+        var fd = comp.frameDuration;
+        var minMoveFrames = args.minMoveFrames || 4;
+        var bgIdle = (args.backgroundIdleSeconds !== undefined) ? args.backgroundIdleSeconds : 1.5;
+        var staggerMin = args.staggerMinLayers || 3;
+        var layers = pickLayers(comp, args);
+        var issues = [];
+        var allMoves = [];     // transform moves: {layer, prop, start, end, ...}
+        var perLayer = [];     // {layer, transformMoves, anyMoves, tracks}
+
+        for (var li = 0; li < layers.length; li++) {
+            var l = layers[li];
+            var a = Math.max(win.a, l.inPoint), b = Math.min(win.b, l.outPoint - fd * 0.5);
+            var info = { layer: l, transformMoves: [], anyMoves: [], aliveMoves: [], tracks: 0 };
+            perLayer.push(info);
+            if (b <= a) { continue; }
+            var tracks = animatedTracks(l, 8);
+            info.tracks = tracks.length;
+            for (var t = 0; t < tracks.length; t++) {
+                var s = sampleTrack(tracks[t], a, b, win.step);
+                if (!s || s.speeds.length === 0) { continue; }
+                var thr = STILL_PER_FRAME[tracks[t].kind] * comp.frameRate;
+                var mv = findMoves(s, thr, win.step);
+                // "alive" uses a 10x lower threshold: slow drifts and breathing count as background life
+                var alive = findMoves(s, thr * 0.1, win.step);
+                for (var al = 0; al < alive.length; al++) { info.aliveMoves.push(alive[al]); }
+                for (var m = 0; m < mv.length; m++) {
+                    mv[m].layer = l.name; mv[m].layerIndex = l.index; mv[m].property = tracks[t].path.join("/"); mv[m].kind = tracks[t].kind;
+                    info.anyMoves.push(mv[m]);
+                    if (tracks[t].kind !== "other") { info.transformMoves.push(mv[m]); allMoves.push(mv[m]); }
+                }
+            }
+        }
+
+        // 1. constant speed (linear) and 2. too fast
+        for (var i = 0; i < allMoves.length; i++) {
+            var mo = allMoves[i];
+            var frames = Math.round((mo.end - mo.start) / fd);
+            if (mo.kind !== "opacity" && mo.samples >= 5 && frames >= 6 && (mo.end - mo.start) <= 3 && mo.peak / mo.mean < 1.12) {
+                issues.push({ type: "constantSpeed", severity: "warn", layer: mo.layer, property: mo.property, time: r3(mo.start),
+                    detail: mo.property + " moves at a constant speed for " + frames + " frames (" + r3(mo.start) + "–" + r3(mo.end) + " s): mechanical, no acceleration",
+                    fix: "Ease it: applyEasing with a named curve (expoOut for entrances, inOut for moves between rests) or a spring" });
+            }
+            if (mo.kind !== "opacity" && frames >= 2 && frames < minMoveFrames) {
+                issues.push({ type: "tooFast", severity: "info", layer: mo.layer, property: mo.property, time: r3(mo.start),
+                    detail: mo.property + " completes in " + frames + " frames at " + r3(mo.start) + " s",
+                    fix: "Under " + minMoveFrames + " frames reads as a glitch unless it is a deliberate snap; give it 6–12 frames" });
+            }
+        }
+
+        // 2b. fast moves without motion blur
+        var blurWarned = {};
+        for (var mb = 0; mb < allMoves.length; mb++) {
+            var MB = allMoves[mb];
+            if (MB.kind !== "position" || MB.peak / comp.frameRate < 40 || blurWarned[MB.layer]) { continue; }
+            var lyr = comp.layer(MB.layerIndex), lBlur = false;
+            try { lBlur = !!lyr.motionBlur; } catch (eMb) {}
+            if (!comp.motionBlur || !lBlur) {
+                blurWarned[MB.layer] = true;
+                issues.push({ type: "missingMotionBlur", severity: "info", layer: MB.layer, property: MB.property, time: r3(MB.start),
+                    detail: "'" + MB.layer + "' moves up to " + Math.round(MB.peak / comp.frameRate) + " px per frame without motion blur (comp switch " + (comp.motionBlur ? "on" : "off") + ", layer " + (lBlur ? "on" : "off") + ")",
+                    fix: "For the final: updateCompSettings { motionBlurSwitch: true, shutterAngle: 180 } and setLayerSwitches { motionBlur: true }" });
+            }
+        }
+
+        // 3. simultaneous starts across layers
+        var starts = allMoves.slice(0).sort(function (x, y) { return x.start - y.start; });
+        var gi = 0;
+        while (gi < starts.length) {
+            var gj = gi, names = {}, count = 0, list = [];
+            while (gj < starts.length && starts[gj].start - starts[gi].start < fd * 0.75) {
+                if (!names[starts[gj].layer]) { names[starts[gj].layer] = true; count++; list.push(starts[gj].layer); }
+                gj++;
+            }
+            if (count >= staggerMin) {
+                issues.push({ type: "simultaneousStart", severity: "warn", layer: null, time: r3(starts[gi].start),
+                    detail: count + " layers start moving on the same frame at " + r3(starts[gi].start) + " s: " + list.join(", "),
+                    fix: "Stagger them 2–4 frames apart (staggerLayers), leading with the most important element" });
+            }
+            gi = gj;
+        }
+
+        // 4. uniform timing
+        if (allMoves.length >= 4) {
+            var minF = Infinity, maxF = -Infinity;
+            for (var u = 0; u < allMoves.length; u++) {
+                var f = Math.round((allMoves[u].end - allMoves[u].start) / fd);
+                if (f < minF) { minF = f; }
+                if (f > maxF) { maxF = f; }
+            }
+            if (maxF - minF <= 1) {
+                issues.push({ type: "uniformTiming", severity: "warn", layer: null,
+                    detail: "All " + allMoves.length + " moves last " + minF + (maxF !== minF ? "–" + maxF : "") + " frames: the rhythm is monotonous",
+                    fix: "Vary durations by role: hero 18–30 frames, supporting 10–16, accents 6–8" });
+            }
+        }
+
+        // 5. no overshoot anywhere
+        if (allMoves.length >= 5) {
+            var anyOver = false;
+            for (var ov = 0; ov < allMoves.length; ov++) { if (allMoves[ov].kind !== "opacity" && allMoves[ov].overshoot > 0.01) { anyOver = true; } }
+            if (!anyOver) {
+                issues.push({ type: "noOvershoot", severity: "info", layer: null,
+                    detail: "None of the " + allMoves.length + " moves overshoots or settles: motion may feel weightless",
+                    fix: "Give hero elements a spring (damping ratio 0.5–0.7) or a back-out curve" });
+            }
+        }
+
+        // 6. background idle
+        var bgChecked = [];
+        for (var bi = perLayer.length - 1; bi >= 0 && bgChecked.length < 2; bi--) {
+            var L = perLayer[bi].layer;
+            var cover = 0;
+            try {
+                var bb = layerBounds(comp, L, (win.a + win.b) / 2, false);
+                var w = Math.max(0, Math.min(bb.right, comp.width) - Math.max(bb.left, 0));
+                var h = Math.max(0, Math.min(bb.bottom, comp.height) - Math.max(bb.top, 0));
+                cover = (w * h) / (comp.width * comp.height);
+            } catch (eB) { cover = 0; }
+            if (cover < 0.9) { continue; }
+            var src = null;
+            try { src = L.source; } catch (eSrc) {}
+            var entry = { layer: L.name, checked: true };
+            if (src && typeof CompItem !== "undefined" && src instanceof CompItem && perLayer[bi].aliveMoves.length === 0) {
+                entry.checked = false; entry.note = "precomp: its inner animation is not analysed";
+            } else if (src && typeof FootageItem !== "undefined" && src instanceof FootageItem && src.mainSource && !src.mainSource.isStill && perLayer[bi].aliveMoves.length === 0) {
+                entry.checked = false; entry.note = "video footage: assumed to move";
+            } else {
+                var mvs = perLayer[bi].aliveMoves.slice(0).sort(function (x, y) { return x.start - y.start; });
+                var lStart = Math.max(win.a, L.inPoint), lEnd = Math.min(win.b, L.outPoint);
+                if (mvs.length === 0) {
+                    issues.push({ type: "staticBackground", severity: "warn", layer: L.name, time: r3(lStart),
+                        detail: "Background '" + L.name + "' never moves (" + r3(lStart) + "–" + r3(lEnd) + " s)",
+                        fix: "Give it continuous life independent of the type: applyMotionPreset drift/breathe, a slow camera push, or animated noise" });
+                } else {
+                    var cursor = lStart;
+                    var idle = [];
+                    for (var q = 0; q <= mvs.length; q++) {
+                        var nextStart = (q < mvs.length) ? mvs[q].start : lEnd;
+                        if (nextStart - cursor >= bgIdle) { idle.push([r3(cursor), r3(nextStart)]); }
+                        if (q < mvs.length && mvs[q].end > cursor) { cursor = mvs[q].end; }
+                    }
+                    for (var z = 0; z < idle.length; z++) {
+                        issues.push({ type: "backgroundStops", severity: "warn", layer: L.name, time: idle[z][0],
+                            detail: "Background '" + L.name + "' is still from " + idle[z][0] + " to " + idle[z][1] + " s",
+                            fix: "Keep background motion continuous (looping drift/expression) so it does not stop when the type lands" });
+                    }
+                }
+            }
+            bgChecked.push(entry);
+        }
+
+        // 7. text hold time
+        for (var ti = 0; ti < perLayer.length; ti++) {
+            var TL = perLayer[ti].layer;
+            if (typeof TextLayer === "undefined" || !(TL instanceof TextLayer)) { continue; }
+            var mv2 = perLayer[ti].anyMoves.slice(0).sort(function (x, y) { return x.start - y.start; });
+            if (mv2.length === 0) { continue; }
+            var words = 1;
+            try {
+                var txt = String(TL.property("ADBE Text Properties").property("ADBE Text Document").valueAtTime(mv2[0].end, false).text);
+                words = txt.replace(/^\s+|\s+$/g, "").split(/\s+/).length;
+            } catch (eT) {}
+            var need = 0.4 + 0.06 * words;
+            var tEnd = Math.min(win.b, TL.outPoint);
+            // a hold is the gap between the end of a move and the start of the next one (or the layer's end)
+            var settle = mv2[0].end;
+            for (var hq = 1; hq <= mv2.length; hq++) {
+                var nxt = (hq < mv2.length) ? mv2[hq].start : tEnd;
+                if (nxt - settle > fd * 1.5 && nxt - settle < need && (hq < mv2.length || TL.outPoint < comp.duration - fd)) {
+                    issues.push({ type: "shortTextHold", severity: "warn", layer: TL.name, time: r3(settle),
+                        detail: "'" + TL.name + "' (" + words + " words) is readable for " + r3(nxt - settle) + " s from " + r3(settle) + " s; needs about " + r3(need) + " s",
+                        fix: "Hold it longer before the next move or exit" });
+                }
+                if (hq < mv2.length && mv2[hq].end > settle) { settle = mv2[hq].end; }
+            }
+        }
+
+        // summary
+        var durs = {};
+        for (var sd = 0; sd < allMoves.length; sd++) { durs[Math.round((allMoves[sd].end - allMoves[sd].start) / fd)] = true; }
+        var distinct = [];
+        for (var key in durs) { if (durs.hasOwnProperty(key)) { distinct.push(Number(key)); } }
+        distinct.sort(function (x, y) { return x - y; });
+        var moveList = [];
+        for (var ml = 0; ml < allMoves.length && ml < 80; ml++) {
+            var M = allMoves[ml];
+            moveList.push({ layer: M.layer, property: M.property, start: r3(M.start), end: r3(M.end),
+                frames: Math.round((M.end - M.start) / fd), peakToMean: r3(M.peak / M.mean), overshoot: r3(M.overshoot) });
+        }
+        moveList.sort(function (x, y) { return x.start - y.start; });
+        var warnCount = 0;
+        for (var wc = 0; wc < issues.length; wc++) { if (issues[wc].severity === "warn") { warnCount++; } }
+        return ok({
+            composition: comp.name, window: [r3(win.a), r3(win.b)], sampleStep: r3(win.step),
+            layersAnalysed: layers.length, moveCount: allMoves.length, distinctMoveFrames: distinct,
+            backgrounds: bgChecked, warnings: warnCount, issueCount: issues.length, issues: issues, moves: moveList,
+            note: "Transform moves are measured from sampled values (expressions included). Text animators, effects and masks count only toward background/text activity."
+        });
+    });
+
+
 })();
