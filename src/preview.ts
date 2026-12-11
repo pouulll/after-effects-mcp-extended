@@ -175,12 +175,19 @@ export function phaseTimes(series: Series[], fps: number, max = 30): Phase[] {
       i = j + 1;
     }
   }
+  // When two phases land on one frame, keep the more telling one (an overshoot beats another layer's settle).
+  const rank: Record<Phase["phase"], number> = { overshoot: 0, fastest: 1, settle: 2, anticipation: 3 };
   out.sort((x, y) => x.time - y.time);
   const dedup: Phase[] = [];
   for (const p of out) {
     const t = Math.round(p.time * fps) / fps;
-    if (dedup.length && Math.abs(dedup[dedup.length - 1].time - t) < 0.5 / fps) continue;
-    dedup.push({ ...p, time: Number(t.toFixed(6)) });
+    const q = { ...p, time: Number(t.toFixed(6)) };
+    const last = dedup[dedup.length - 1];
+    if (last && Math.abs(last.time - t) < 0.5 / fps) {
+      if (rank[q.phase] < rank[last.phase]) dedup[dedup.length - 1] = q;
+      continue;
+    }
+    dedup.push(q);
   }
   return dedup.slice(0, max);
 }

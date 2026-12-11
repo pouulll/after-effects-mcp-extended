@@ -1618,7 +1618,7 @@
     // Without a template AE keeps the default output module (often NotchLC/ProRes .mov) and
     // quietly swaps the requested extension, so "out.mp4" became "out.mov".
     var OM_BY_EXT = {
-        mp4: [/H\.?264/i, /H\.?265|HEVC/i], m4v: [/H\.?264/i],
+        mp4: [/H\.?264.*\b15 ?Mbps/i, /H\.?264.*\b(10|20|40) ?Mbps/i, /H\.?264/i, /H\.?265|HEVC/i], m4v: [/H\.?264/i],
         mov: [/Lossless with Alpha/i, /ProRes 4444/i, /High Quality with Alpha/i, /ProRes/i, /High Quality/i, /Lossless/i],
         png: [/PNG/i], tif: [/TIFF/i], tiff: [/TIFF/i], jpg: [/JPE?G/i], jpeg: [/JPE?G/i],
         wav: [/WAV/i, /Audio Only/i], aif: [/AIFF/i], aiff: [/AIFF/i], exr: [/EXR/i], dpx: [/DPX|Cineon/i]

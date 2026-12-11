@@ -41,3 +41,13 @@ console.log("png/preview tests passed");
   if (!ph.some(p => p.series === "Hero" && p.phase === "settle")) throw new Error("hero settle missing");
   console.log("phases drift/anticipation passed");
 }
+
+// phases: an overshoot on the same frame as another layer's settle is kept
+{
+  const ts = Array.from({ length: 61 }, (_, i) => i / 30);
+  const sub = { label: "Sub", times: ts, values: ts.map(t => [t < 0.5 ? 0 : t < 0.96 ? 500 * (t - 0.5) / 0.46 : 500]) };
+  const bar = { label: "Bar", times: ts, values: ts.map(t => [t < 0.72 ? 0 : t < 0.96 ? 110 * (t - 0.72) / 0.24 : t < 1.12 ? 110 - 10 * (t - 0.96) / 0.16 : 100]) };
+  const ph = phaseTimes([sub, bar] as any, 30);
+  if (!ph.some(p => p.phase === "overshoot" && p.series === "Bar")) throw new Error("overshoot dropped: " + JSON.stringify(ph));
+  console.log("phases collision passed");
+}

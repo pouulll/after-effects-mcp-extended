@@ -67,7 +67,7 @@ console.log('lint fixes passed');
 
 // addToRenderQueue: no template + .mp4 → picks an H.264 output module; listRenderQueue on an empty queue still lists templates
 {
-  const TEMPLATES = ['High Quality', 'High Quality with Alpha', 'H.264 - Match Render Settings - 15 Mbps', 'Lossless', 'PNG Sequence', '_HIDDEN X'];
+  const TEMPLATES = ['High Quality', 'H.264 - Match Render Settings -  5 Mbps', 'High Quality with Alpha', 'H.264 - Match Render Settings - 15 Mbps', 'Lossless', 'PNG Sequence', '_HIDDEN X'];
   const items = [];
   const mkItem = () => {
     const om = { templates: TEMPLATES, file: null, applied: null, applyTemplate(t) { this.applied = t; } };
