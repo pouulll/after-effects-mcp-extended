@@ -65,6 +65,20 @@ Targeting conventions used throughout: comps accept `compName`, `compId`, or `co
 - `applyEffectTemplate` — one-call presets: `gaussian-blur`, `directional-blur`, `color-balance`, `brightness-contrast`, `curves`, `glow`, `drop-shadow`, plus chains `cinematic-look` and `text-pop`, all customizable
 - `bridgeTestEffects` — sanity-check effect application
 
+## Easing
+
+- `applyEasing` — shape the motion between existing keyframes. `curve`: a name (`expoOut`, `expoIn`, `expoInOut`, `inOut`, `easeInOut`, `cubicOut`, `quartOut`, `backOut`, `backIn`, `backInOut`, `ease`, `easeIn`, `easeOut`, `linear`) or `[x1, y1, x2, y2]` (CSS / Remotion `Easing.bezier`); or `spring: { stiffness, damping, mass }` (Remotion config) or `{ w, z }`, with `springMode: "fit"` (default, Remotion `Easing.spring`: each keyframe gap eased) or `"physical"` (Remotion `spring()`: each key a target, reached from its time). `method: "auto"` uses native temporal eases (editable in the Graph Editor) when the curve allows and an exact expression otherwise (overshoot, springs, `perceptual: true` for Scale). `targets: [{layerName, path}]` applies one curve to many properties; `fromKey`/`toKey` limit native eases to some segments. Refuses to overwrite an existing expression unless `replaceExpression: true`. Curves match Remotion 4 to within 1e-5
+
+## Checkpoints
+
+- `checkpoint { label?, save? }` — saves the project and copies the .aep to `<project>_checkpoints/<project>__<YYYYMMDD-HHMMSS>__<label>.aep` next to it
+- `listCheckpoints` — newest first
+- `revertToCheckpoint { name | index }` — saves a `pre-revert` checkpoint, closes the project, puts the checkpoint's content back at the project's own path and reopens it (footage paths stay valid)
+
+## Build dry run
+
+- `buildComposition { ..., dryRun: true }` — validates the spec without touching the project or opening an undo group: comp settings, layer types, unique names, fonts installed (PostScript names), effects installed, key times inside the comp, parents and `layer("…")` references in expressions resolvable. Returns `valid`, `errors`, `warnings` and a plan summary
+
 ## Motion quality
 
 - `listAnimatedProperties` — animated properties of a comp (transform first, then effects, text animators, shape and mask properties), with key counts and expression flags; `max`, `layerNames`
@@ -101,7 +115,9 @@ All of these measure real on-screen bounds (parenting, scale and rotation includ
 - Multi-session: the first MCP server is the bridge hub, later ones forward through it, and one takes over if the hub exits
 - Commands carry deadlines: anything that can't reach AE in time is dropped and never runs later
 - All results are structured JSON with timestamps and executed-command echo
-- Panel connects out to the server over localhost TCP (ports 8790–8794); `~/Documents/ae-mcp-bridge/` holds only `port.json` and the synced command pack
+- Panel connects out to the server over localhost TCP (ports 8790–8794); `~/Documents/ae-mcp-bridge/` holds `port.json`, the synced command pack and temporary preview frames
+- The panel reports its version (`MCP_BRIDGE_VERSION`); `bridge-status` warns when the open panel is older than the server's. `npm run install-bridge` installs it for every After Effects version found (macOS: each version's per-user `Scripts/ScriptUI Panels`, no admin; `--app-folder` for the app folder) and reports stale copies
+- Safety switches: `AE_MCP_READONLY=1` (inspection, previews, lint and dry runs only) and `AE_MCP_DISABLE_EVAL=1` (no `evalScript` / `executeMenuCommand`)
 
 ## Known limitations
 

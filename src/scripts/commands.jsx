@@ -3780,4 +3780,374 @@
     });
 
 
+    // ==================== EASING PACK ====================
+    // Named curves are cubic-beziers (CSS / Remotion Easing.bezier values).
+    var NAMED_CURVES = {
+        linear: [0, 0, 1, 1], ease: [0.25, 0.1, 0.25, 1], easeIn: [0.42, 0, 1, 1], easeOut: [0, 0, 0.58, 1],
+        easeInOut: [0.42, 0, 0.58, 1], inOut: [0.65, 0, 0.35, 1], cubicOut: [0.33, 1, 0.68, 1], quartOut: [0.25, 1, 0.5, 1],
+        expoOut: [0.16, 1, 0.3, 1], expoIn: [0.7, 0, 0.84, 0], expoInOut: [0.87, 0, 0.13, 1],
+        backOut: [0.34, 1.56, 0.64, 1], backIn: [0.36, 0, 0.66, -0.56], backInOut: [0.68, -0.6, 0.32, 1.6]
+    };
+
+    function springUnit(t, w, z) {
+        if (t <= 0) { return 0; }
+        if (z >= 1) { return 1 - Math.exp(-w * t) * (1 + w * t); }
+        var wd = w * Math.sqrt(1 - z * z);
+        return 1 - Math.exp(-z * w * t) * (Math.cos(wd * t) + (z * w / wd) * Math.sin(wd * t));
+    }
+
+    // Remotion spring config -> natural frequency w (rad/s) and damping ratio z (Remotion treats z > 1 as critical)
+    function springParams(sp) {
+        if (sp.w !== undefined) { return { w: Number(sp.w), z: Math.min(1, Number(sp.z !== undefined ? sp.z : 1)) }; }
+        var m = (sp.mass !== undefined) ? Number(sp.mass) : 1;
+        var k = (sp.stiffness !== undefined) ? Number(sp.stiffness) : 100;
+        var c = (sp.damping !== undefined) ? Number(sp.damping) : 10;
+        return { w: Math.sqrt(k / m), z: Math.min(1, c / (2 * Math.sqrt(k * m))) };
+    }
+
+    // Rest duration like Remotion's measureSpring: last frame the spring is more than 0.005 from its target
+    function springRestSeconds(w, z, fps) {
+        var last = 0;
+        for (var f = 1; f <= fps * 30; f++) {
+            var t = f / fps;
+            if (Math.abs(1 - springUnit(t, w, z)) > 0.005) { last = t; }
+        }
+        return last + 1 / fps;
+    }
+
+    function easingExpression(kind, p) {
+        var head = "// MCP applyEasing: " + p.label + "\n";
+        if (kind === "springPhysical") {
+            return head +
+                "// Each keyframe is a new target, reached with a damped spring from the key's time (Remotion spring()).\n" +
+                "var w = " + p.w + ", z = " + p.z + ";\n" +
+                "function spring(t) {\n" +
+                "  if (t <= 0) return 0;\n" +
+                "  if (z >= 1) return 1 - Math.exp(-w * t) * (1 + w * t);\n" +
+                "  var wd = w * Math.sqrt(1 - z * z);\n" +
+                "  return 1 - Math.exp(-z * w * t) * (Math.cos(wd * t) + (z * w / wd) * Math.sin(wd * t));\n" +
+                "}\n" +
+                "if (numKeys < 2) { value; } else {\n" +
+                "  var v = key(1).value;\n" +
+                "  for (var i = 2; i <= numKeys; i++) { v = add(v, mul(sub(key(i).value, key(i - 1).value), spring(time - key(i).time))); }\n" +
+                "  v;\n" +
+                "}";
+        }
+        var ease;
+        if (kind === "bezier") {
+            ease = "var x1 = " + p.x1 + ", y1 = " + p.y1 + ", x2 = " + p.x2 + ", y2 = " + p.y2 + ";\n" +
+                "function cbPart(a, b, s) { return 3 * a * s * (1 - s) * (1 - s) + 3 * b * s * s * (1 - s) + s * s * s; }\n" +
+                "function curve(u) {\n" +
+                "  var lo = 0, hi = 1, s = u;\n" +
+                "  for (var i = 0; i < 30; i++) { s = (lo + hi) / 2; if (cbPart(x1, x2, s) < u) lo = s; else hi = s; }\n" +
+                "  return cbPart(y1, y2, s);\n" +
+                "}\n";
+        } else { // springFit: Remotion Easing.spring — the spring squeezed to fit each keyframe gap
+            ease = "var w = " + p.w + ", z = " + p.z + ", D = " + p.D + ";   // D: the spring's rest time (s)\n" +
+                "function curve(u) {\n" +
+                "  if (u >= 1) return 1;\n" +
+                "  var t = u * D;\n" +
+                "  if (z >= 1) return 1 - Math.exp(-w * t) * (1 + w * t);\n" +
+                "  var wd = w * Math.sqrt(1 - z * z);\n" +
+                "  return 1 - Math.exp(-z * w * t) * (Math.cos(wd * t) + (z * w / wd) * Math.sin(wd * t));\n" +
+                "}\n";
+        }
+        return head + ease +
+            "var perceptual = " + (p.perceptual ? "true" : "false") + ";   // true: scale in area, like output: 'perceptual-scale'\n" +
+            "function mix(av, bv, e) {\n" +
+            "  if (!perceptual) return av + (bv - av) * e;\n" +
+            "  var A = av * Math.abs(av), B = bv * Math.abs(bv), r = A + (B - A) * e;\n" +
+            "  return r < 0 ? -Math.sqrt(-r) : Math.sqrt(r);\n" +
+            "}\n" +
+            "if (numKeys < 2 || time <= key(1).time || time >= key(numKeys).time) { value; } else {\n" +
+            "  var i = 1;\n" +
+            "  while (i < numKeys && key(i + 1).time <= time) i++;\n" +
+            "  var a = key(i), b = key(i + 1);\n" +
+            "  var e = curve((time - a.time) / (b.time - a.time));\n" +
+            "  var av = a.value, bv = b.value;\n" +
+            "  if (typeof av === \"number\") { mix(av, bv, e); } else {\n" +
+            "    var out = [];\n" +
+            "    for (var k = 0; k < av.length; k++) out.push(mix(av[k], bv[k], e));\n" +
+            "    out;\n" +
+            "  }\n" +
+            "}";
+    }
+
+    function isSpatial(prop) {
+        return prop.propertyValueType === PropertyValueType.TwoD_SPATIAL || prop.propertyValueType === PropertyValueType.ThreeD_SPATIAL;
+    }
+
+    // Native temporal eases that reproduce cubic-bezier(x1,y1,x2,y2) on keys [from..to]
+    function applyNativeBezier(prop, c, fromKey, toKey) {
+        var x1 = Math.max(0.001, c[0]), y1 = c[1], x2 = Math.min(0.999, c[2]), y2 = c[3];
+        var segs = 0;
+        for (var k = fromKey; k < toKey; k++) {
+            var t0 = prop.keyTime(k), t1 = prop.keyTime(k + 1), T = t1 - t0;
+            if (T <= 0) { continue; }
+            var v0 = prop.keyValue(k), v1 = prop.keyValue(k + 1);
+            var outE = [], inE = [];
+            if (isSpatial(prop)) {
+                var d2 = 0;
+                for (var d = 0; d < v0.length; d++) { d2 += (v1[d] - v0[d]) * (v1[d] - v0[d]); }
+                var dist = Math.sqrt(d2);
+                outE.push(new KeyframeEase(y1 * dist / (x1 * T), x1 * 100));
+                inE.push(new KeyframeEase((1 - y2) * dist / ((1 - x2) * T), (1 - x2) * 100));
+            } else {
+                var a0 = (typeof v0 === "number") ? [v0] : v0, a1 = (typeof v1 === "number") ? [v1] : v1;
+                for (var dd = 0; dd < a0.length; dd++) {
+                    var delta = a1[dd] - a0[dd];
+                    outE.push(new KeyframeEase(y1 * delta / (x1 * T), x1 * 100));
+                    inE.push(new KeyframeEase((1 - y2) * delta / ((1 - x2) * T), (1 - x2) * 100));
+                }
+            }
+            // keep the other side of each key as it is
+            prop.setInterpolationTypeAtKey(k, prop.keyInInterpolationType(k), KeyframeInterpolationType.BEZIER);
+            prop.setInterpolationTypeAtKey(k + 1, KeyframeInterpolationType.BEZIER, prop.keyOutInterpolationType(k + 1));
+            prop.setTemporalEaseAtKey(k, prop.keyInTemporalEase(k), outE);
+            prop.setTemporalEaseAtKey(k + 1, inE, prop.keyOutTemporalEase(k + 1));
+            segs++;
+        }
+        return segs;
+    }
+
+    // { comp..., layerIndex|layerName, path  (or targets: [{layerName|layerIndex, path}]),
+    //   curve: name | [x1,y1,x2,y2]  or  spring: {stiffness, damping, mass} | {w, z},
+    //   springMode: "fit" (default: Remotion Easing.spring, each key gap eased) | "physical" (Remotion spring(), keys are targets),
+    //   method: "auto" (default) | "native" | "expression", perceptual (bool, for Scale),
+    //   fromKey, toKey (native only; default all), replaceExpression (bool) }
+    reg("applyEasing", function (args) {
+        var comp = needComp(args);
+        var targets = args.targets && args.targets.length ? args.targets : [{ layerIndex: args.layerIndex, layerName: args.layerName, path: args.path }];
+        var c = null, label = "";
+        if (args.spring) {
+            label = "spring " + JSON.stringify(args.spring) + " (" + (args.springMode || "fit") + ")";
+        } else {
+            var cv = args.curve || "expoOut";
+            if (typeof cv === "string") {
+                c = NAMED_CURVES[cv];
+                if (!c) { var names = []; for (var nm in NAMED_CURVES) { if (NAMED_CURVES.hasOwnProperty(nm)) { names.push(nm); } } fail("Unknown curve '" + cv + "'. Named curves: " + names.join(", ")); }
+                label = cv + " [" + c.join(", ") + "]";
+            } else if (cv.length === 4) {
+                c = [Number(cv[0]), Number(cv[1]), Number(cv[2]), Number(cv[3])];
+                label = "cubic-bezier(" + c.join(", ") + ")";
+            } else { fail("curve must be a name or [x1, y1, x2, y2]"); }
+            if (c[0] < 0 || c[0] > 1 || c[2] < 0 || c[2] > 1) { fail("cubic-bezier x1 and x2 must be within 0..1"); }
+        }
+        var overshoots = c && (c[1] < 0 || c[1] > 1 || c[3] < 0 || c[3] > 1);
+        var method = args.method || "auto";
+        if (args.spring && method === "native") { fail("Springs need method expression (native eases cannot overshoot or oscillate)"); }
+        if (overshoots && method === "native") { fail("This curve overshoots (y outside 0..1); native eases cannot do that. Use method expression"); }
+        var useExpr = (method === "expression") || !!args.spring || overshoots || !!args.perceptual;
+        if (method === "native" && args.perceptual) { fail("perceptual scale needs method expression"); }
+
+        return undo("applyEasing", function () {
+            var results = [];
+            for (var ti = 0; ti < targets.length; ti++) {
+                var tg = targets[ti];
+                var layer = needLayer(comp, tg);
+                var prop = resolvePath(layer, tg.path);
+                if (!isLeafProperty(prop)) { fail("Path resolves to a group: " + tg.path); }
+                if (prop.numKeys < 2) { fail("'" + layer.name + "' " + prop.name + " needs at least 2 keyframes (they are the stops the curve runs between)"); }
+                if (useExpr) {
+                    var existing = "";
+                    try { existing = prop.expression || ""; } catch (eX) {}
+                    if (existing !== "" && existing.indexOf("// MCP applyEasing") !== 0 && !args.replaceExpression) {
+                        fail("'" + layer.name + "' " + prop.name + " already has an expression; pass replaceExpression: true to overwrite it");
+                    }
+                    var expr;
+                    if (args.spring) {
+                        var sp = springParams(args.spring);
+                        if (args.springMode === "physical") {
+                            expr = easingExpression("springPhysical", { label: label, w: sp.w, z: sp.z });
+                        } else {
+                            expr = easingExpression("springFit", { label: label, w: sp.w, z: sp.z, D: springRestSeconds(sp.w, sp.z, comp.frameRate), perceptual: args.perceptual });
+                        }
+                    } else {
+                        expr = easingExpression("bezier", { label: label, x1: c[0], y1: c[1], x2: c[2], y2: c[3], perceptual: args.perceptual });
+                    }
+                    prop.expression = expr;
+                    var err = "";
+                    try { err = prop.expressionError || ""; } catch (eE) {}
+                    results.push({ layer: layer.name, property: prop.name, method: "expression", keys: prop.numKeys, expressionError: err });
+                } else {
+                    var from = Math.max(1, args.fromKey || 1), to = Math.min(prop.numKeys, args.toKey || prop.numKeys);
+                    var segs = applyNativeBezier(prop, c, from, to);
+                    results.push({ layer: layer.name, property: prop.name, method: "native", segments: segs, keys: [from, to] });
+                }
+            }
+            return ok({ message: "Easing " + label + " applied to " + results.length + " propert" + (results.length === 1 ? "y" : "ies"), curve: label, results: results });
+        });
+    });
+
+    // ==================== CHECKPOINTS ====================
+    // Labelled copies of the saved .aep next to the project, to go back to after a build step goes wrong.
+
+    function checkpointFolder() {
+        if (!app.project.file) { fail("Save the project first: checkpoints are copies of the saved .aep"); }
+        var pf = app.project.file;
+        var base = pf.name.replace(/\.aep$/i, "");
+        var dir = new Folder(pf.parent.fsName + "/" + base + "_checkpoints");
+        if (!dir.exists) { dir.create(); }
+        return { dir: dir, base: base, file: pf };
+    }
+
+    function pad2(n) { return (n < 10 ? "0" : "") + n; }
+
+    function listCheckpointFiles(cf) {
+        var files = cf.dir.getFiles("*.aep") || [];
+        var out = [];
+        for (var i = 0; i < files.length; i++) { if (files[i] instanceof File) { out.push(files[i]); } }
+        out.sort(function (a, b) { return a.name < b.name ? 1 : (a.name > b.name ? -1 : 0); }); // newest first
+        return out;
+    }
+
+    function makeCheckpoint(label, save) {
+        var cf = checkpointFolder();
+        if (save !== false) { app.project.save(); }
+        var d = new Date();
+        var stamp = d.getFullYear() + pad2(d.getMonth() + 1) + pad2(d.getDate()) + "-" + pad2(d.getHours()) + pad2(d.getMinutes()) + pad2(d.getSeconds());
+        var clean = String(label || "checkpoint").replace(/[^a-zA-Z0-9_-]+/g, "-").substring(0, 40);
+        var name = cf.base + "__" + stamp + "__" + clean + ".aep";
+        var target = new File(cf.dir.fsName + "/" + name);
+        if (!cf.file.copy(target.fsName)) { fail("Could not copy the project to " + target.fsName); }
+        return { name: name, path: target.fsName, label: clean, saved: save !== false };
+    }
+
+    // { label?, save (default true: saves the project first, so the checkpoint has the current state) }
+    reg("checkpoint", function (args) {
+        var cp = makeCheckpoint(args.label, args.save);
+        return ok({ message: "Checkpoint '" + cp.label + "' saved", checkpoint: cp, count: listCheckpointFiles(checkpointFolder()).length });
+    });
+
+    reg("listCheckpoints", function () {
+        var cf = checkpointFolder();
+        var files = listCheckpointFiles(cf);
+        var out = [];
+        for (var i = 0; i < files.length; i++) {
+            var parts = files[i].name.replace(/\.aep$/i, "").split("__");
+            out.push({ index: i + 1, name: files[i].name, stamp: parts[1] || "", label: parts[2] || "", path: files[i].fsName });
+        }
+        return ok({ project: cf.file.fsName, folder: cf.dir.fsName, checkpoints: out });
+    });
+
+    // { name | index (1 = newest) } — saves a "pre-revert" checkpoint, closes the project, puts the
+    // checkpoint's content back at the project's own path, and reopens it.
+    reg("revertToCheckpoint", function (args) {
+        var cf = checkpointFolder();
+        var files = listCheckpointFiles(cf);
+        var pick = null;
+        if (args.name) { for (var i = 0; i < files.length; i++) { if (files[i].name === args.name) { pick = files[i]; } } }
+        else if (args.index) { pick = files[args.index - 1] || null; }
+        if (!pick) { fail("Checkpoint not found; listCheckpoints shows the names"); }
+        var safety = makeCheckpoint("pre-revert", true);
+        var projPath = cf.file.fsName;
+        var projName = cf.file.name;
+        app.project.close(CloseOptions.DO_NOT_SAVE_CHANGES);
+        var staged = new File(projPath + ".restore");
+        if (!pick.copy(staged.fsName)) { app.open(new File(projPath)); fail("Could not stage the checkpoint; the project was reopened unchanged"); }
+        var orig = new File(projPath);
+        if (!orig.remove()) { staged.remove(); app.open(new File(projPath)); fail("Could not replace the project file; reopened unchanged"); }
+        if (!staged.rename(projName)) { fail("Could not move the checkpoint into place. Your work is safe in " + safety.path); }
+        var proj = app.open(new File(projPath));
+        return ok({ message: "Reverted to '" + pick.name + "'", project: projPath, restoredFrom: pick.fsName, safetyCheckpoint: safety.path,
+            numItems: proj ? proj.numItems : null });
+    });
+
+    // ==================== BUILD DRY RUN ====================
+    // Checks a buildComposition spec without touching the project.
+    function dryRunBuild(spec) {
+        var errors = [], warnings = [];
+        var compDur = 10, existing = null;
+        if (spec.comp && spec.comp.name && !spec.compId && !spec.compName) {
+            var c = spec.comp;
+            if (c.width !== undefined && !(parseInt(c.width) >= 4 && parseInt(c.width) <= 30000)) { errors.push("comp.width must be 4..30000"); }
+            if (c.height !== undefined && !(parseInt(c.height) >= 4 && parseInt(c.height) <= 30000)) { errors.push("comp.height must be 4..30000"); }
+            if (c.frameRate !== undefined && !(parseFloat(c.frameRate) > 0 && parseFloat(c.frameRate) <= 999)) { errors.push("comp.frameRate must be 0..999"); }
+            compDur = parseFloat(c.duration) || 10;
+            for (var ci = 1; ci <= app.project.numItems; ci++) {
+                var it = app.project.item(ci);
+                if (it instanceof CompItem && it.name === c.name) { warnings.push("A comp named '" + c.name + "' already exists; names resolve to the first match"); break; }
+            }
+        } else {
+            existing = findCompByArgs(spec);
+            if (!existing) { errors.push("Composition not found"); } else { compDur = existing.duration; }
+        }
+        var names = {}, known = {};
+        if (existing) { for (var el = 1; el <= existing.numLayers; el++) { known[existing.layer(el).name] = true; } }
+        var specs = spec.layers || [];
+        for (var a = 0; a < specs.length; a++) { if (specs[a].name) { known[specs[a].name] = true; } }
+        var effectNames = null;
+        try {
+            if (app.effects && app.effects.length) {
+                effectNames = {};
+                for (var ef = 0; ef < app.effects.length; ef++) { effectNames[app.effects[ef].matchName] = true; effectNames[app.effects[ef].displayName] = true; }
+            }
+        } catch (eEf) {}
+        var types = { text: 1, shape: 1, solid: 1, adjustment: 1, "null": 1, camera: 1, light: 1 };
+        var counts = {};
+        for (var li = 0; li < specs.length; li++) {
+            var ls = specs[li], where = "layer " + li + (ls.name ? " '" + ls.name + "'" : "");
+            var type = ls.type || "solid";
+            if (!types[type]) { errors.push(where + ": unknown type '" + type + "'"); }
+            counts[type] = (counts[type] || 0) + 1;
+            if (!ls.name) { warnings.push(where + ": no name (give every layer a unique name so later commands can address it)"); }
+            else if (names[ls.name]) { errors.push(where + ": duplicate layer name"); }
+            else if (existing && existing.layer(ls.name)) { warnings.push(where + ": a layer with this name already exists in the comp"); }
+            if (ls.name) { names[ls.name] = true; }
+            var la = ls.args || {};
+            if (type === "text") {
+                if (la.text === undefined) { warnings.push(where + ": text layer without args.text"); }
+                var font = la.fontFamily || la.font;
+                if (font) {
+                    try {
+                        if (app.fonts && typeof app.fonts.getFontsByPostScriptName === "function" && app.fonts.getFontsByPostScriptName(font).length === 0) {
+                            errors.push(where + ": font '" + font + "' is not installed (After Effects would substitute it silently); use a PostScript name");
+                        }
+                    } catch (eF) {}
+                }
+            }
+            var effs = ls.effects || [];
+            for (var e = 0; e < effs.length; e++) {
+                var en = effs[e].matchName || effs[e].name;
+                if (!en) { errors.push(where + ": effect " + e + " has no matchName or name"); }
+                else if (effectNames && !effectNames[en]) { errors.push(where + ": effect '" + en + "' is not installed"); }
+            }
+            var kfs = ls.keyframes || [];
+            for (var k = 0; k < kfs.length; k++) {
+                if (!kfs[k].path) { errors.push(where + ": keyframes[" + k + "] has no path"); }
+                var keys = kfs[k].keys || [];
+                if (!keys.length) { warnings.push(where + ": keyframes[" + k + "] has no keys"); }
+                for (var q = 0; q < keys.length; q++) {
+                    if (keys[q].time === undefined || keys[q].time === null) { errors.push(where + ": keyframes[" + k + "].keys[" + q + "] has no time"); }
+                    else if (keys[q].time < 0 || keys[q].time > compDur) { warnings.push(where + ": key at " + keys[q].time + " s is outside the comp (0–" + compDur + " s)"); }
+                }
+            }
+            var exs = ls.expressions || [];
+            for (var x = 0; x < exs.length; x++) {
+                var src = String(exs[x].expression || exs[x].expressionString || "");
+                if (!exs[x].path) { errors.push(where + ": expressions[" + x + "] has no path"); }
+                var re = /layer\(\s*["']([^"']+)["']\s*\)/g, mm;
+                while ((mm = re.exec(src)) !== null) {
+                    if (!known[mm[1]]) { errors.push(where + ": expression references layer '" + mm[1] + "', which is neither in the spec nor in the comp"); }
+                }
+            }
+            if (ls.parent !== undefined && typeof ls.parent === "string" && !known[ls.parent]) {
+                errors.push(where + ": parent '" + ls.parent + "' is neither in the spec nor in the comp");
+            }
+        }
+        return JSON.stringify({ status: errors.length ? "error" : "success", dryRun: true, valid: errors.length === 0,
+            errors: errors, warnings: warnings, plan: { layers: specs.length, byType: counts, compDuration: compDur, newComp: !existing } }, null, 2);
+    }
+    if (commandRegistry.buildComposition) {
+        var realBuild = commandRegistry.buildComposition;
+        commandRegistry.buildComposition = function (args) {
+            if (args && args.dryRun) {
+                try { return dryRunBuild(args); }
+                catch (e) { return JSON.stringify({ status: "error", dryRun: true, message: e.toString() }, null, 2); }
+            }
+            return realBuild(args);
+        };
+    }
+
+
 })();

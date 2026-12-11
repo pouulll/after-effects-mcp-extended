@@ -38,7 +38,7 @@ On macOS double-click `Install AE MCP (Mac).command`, on Windows `Install AE MCP
 git clone https://github.com/pouulll/after-effects-mcp-extended.git
 cd after-effects-mcp-extended
 npm install              # also builds
-npm run install-bridge   # copies the panel into After Effects
+npm run install-bridge   # installs the panel for every After Effects version (macOS: per-user folder, no admin)
 ```
 
 and register it with your client, for example in Claude Code:
@@ -73,8 +73,9 @@ After Effects doesn't let scripts listen on sockets, so the **bridge panel** ins
 | Tool | What it does |
 |---|---|
 | `run-script` | Runs any of the 115+ commands and returns its result |
-| `bridge-status` | `connected`, `busy` (AE is rendering or blocked by a dialog) or `disconnected`, plus AE version, round-trip time and hub/follower role |
+| `bridge-status` | `connected`, `busy` (AE is rendering or blocked by a dialog) or `disconnected`, plus AE version, round-trip time, hub/follower role, the safety switches, and a warning when the open panel is older than the server |
 | `render-frame` | Renders one frame and returns it as an image. Areas with no layer are transparent |
+| `preview-motion` | One contact-sheet image of the motion over a time range (evenly spaced, or each move's anticipation / fastest / overshoot / settle frames) plus a value/speed graph of the animated properties |
 | `start-render` | Renders the render queue in the background with `aerender`; returns a job id |
 | `render-status` / `cancel-render` | Follows or stops a background render |
 | `create-composition` | Typed shortcut for creating a comp |
@@ -92,7 +93,9 @@ run-script { script: "createTextLayer", parameters: { compName: "Intro", text: "
 | Comps | `createComposition`, `duplicateCompositionDeep`, `precompose`, `updateCompSettings`, `setActiveComposition` |
 | Layers | text, shape, solid, null, camera and light layers; `setLayerParent`, `moveLayer`, `splitLayer`, `setLayerSwitches` |
 | Properties | `getProperty`, `setPropertyValue`, `searchProperties`, `getLayerProperties`; any property by path, e.g. `"Contents/Rectangle 1/Rectangle Path 1/Size"` |
-| Animation | `setKeyframes`, `getKeyframes`, `quantizeKeyframes`, `staggerLayers`, `applyValueCurve`, `bpmMarkers` |
+| Animation | `setKeyframes`, `getKeyframes`, `applyEasing` (named curves, cubic-bezier or Remotion spring configs, as native eases or an exact expression), `quantizeKeyframes`, `staggerLayers`, `applyValueCurve`, `bpmMarkers` |
+| Motion quality | `lintMotion` (flags constant-speed moves, simultaneous starts, uniform timing, backgrounds that stop, short text holds, missing motion blur), `listAnimatedProperties` |
+| Safety | `checkpoint`, `listCheckpoints`, `revertToCheckpoint` (labelled copies of the saved .aep), `buildComposition { dryRun: true }` (validates fonts, effects, layer references and key times without changing anything) |
 | Expressions | `setExpressionByPath`, `listExpressions`, `getExpressionErrors`, `bakeExpression`, `sampleProperty` |
 | Text layout | `layoutTextStack` (type-scale hierarchy fitted to the layout), `fitTextToBox`, `alignLayers`, `distributeLayers`, `setAnchorPoint`, `warpText`, `textOnPath` |
 | Effects & text | `applyEffect`, `applyEffectTemplate`, `setTextProperties`, `textAnimatorPreset`, `applyMotionPreset` |
@@ -139,10 +142,18 @@ These commands measure what is actually on screen, so parenting, scale and rotat
 
 The server only listens on `127.0.0.1`, but anything on your machine that can reach that port can run commands in After Effects, including `evalScript`, which runs arbitrary ExtendScript. Use it on a machine you trust.
 
+Two switches, set as environment variables in the MCP client config, narrow what the server will do:
+
+| Variable | Effect |
+|---|---|
+| `AE_MCP_READONLY=1` | Only inspection, previews and lint run (`list*`, `get*`, `sampleProperty`, `lintMotion`, `render-frame`, `preview-motion`, `buildComposition` with `dryRun`…). Use it to audit someone else's project |
+| `AE_MCP_DISABLE_EVAL=1` | Blocks `evalScript` and `executeMenuCommand`. Note that the `ae-*` skills build scenes with `evalScript`, so leave it off for skill-driven builds |
+
 ## Development
 
 ```bash
 npm run build   # bundles src/index.ts with esbuild and copies src/scripts → build/scripts
+npm test        # builds, then runs tests/ (commands.jsx against an After Effects mock, and the server end to end against a fake panel)
 ```
 
 | Path | Contents |
@@ -151,6 +162,8 @@ npm run build   # bundles src/index.ts with esbuild and copies src/scripts → b
 | `src/scripts/mcp-bridge-auto.jsx` | The After Effects panel (ExtendScript, ES3) |
 | `src/scripts/commands.jsx` | Hot-reloadable command pack, synced to `~/Documents/ae-mcp-bridge/` and reloaded by the panel when it changes |
 | `src/scripts/commands-manifest.json` | Pack commands that `run-script` allows |
+| `src/png.ts`, `src/preview.ts` | Dependency-free PNG codec, contact sheets and motion graphs for `preview-motion` |
+| `tests/` | `aemock.mjs` (After Effects object model mock), `fake-panel.ts` (bridge panel over the real socket protocol), unit and integration tests |
 | `skills/` | The Claude Code skills |
 | `setup.js`, `install-bridge.js` | Installers |
 
