@@ -58,12 +58,15 @@ Address layers by **name**, and give every layer a clear unique name when you cr
 - Motion blur: `updateCompSettings { motionBlurSwitch: true, shutterAngle: 180 }` and `setLayerSwitches { motionBlur: true }` on moving layers. It slows renders, so check stills without it and turn it on for the final.
 - Text: size it with `layoutTextStack` / `fitTextToBox` instead of guessing font sizes; text is only finished when it fits its box at every frame.
 - Keep heavy effects (blurs, glows, Fractal Noise) on as few layers as possible, ideally on precomps or adjustment layers.
+- Easing: `applyEasing { curve: "expoOut" }` (or `expoIn`, `inOut`, `backOut`, a `[x1,y1,x2,y2]` bezier, or a Remotion `spring`) instead of Easy Ease. Use one easing family per piece (see `motion-direction`).
+- Stagger: `staggerLayers { offsetSeconds: 2-4 frames }` shifts each layer's keyframes and leaves in-points alone. Use `mode: "startTime"` only for precomps and footage, whose timing lives in the source. Moving startTime on a text or shape layer makes it pop on late.
+- Before a risky change (restaging, retiming everything), run `checkpoint { label }`. `revertToCheckpoint` restores it.
 
 ## Checking
 
 1. **Stills at the beat times.** `render-frame { compName, time }` for each row of the beat sheet: one time where each state has settled, and a few mid-move. Look at every one. Fix anything clipped, overlapping, unreadable, off-brand, badly framed or empty, and check again.
 2. **Motion preview.** `preview-motion { compName, start, end }` returns one contact sheet plus a value/speed graph of the animated properties; `mode: "phases"` puts a frame on each move's anticipation, fastest frame, overshoot peak and settle. In the graph, a flat orange plateau means constant speed (mechanical), a sharp early peak that decays means ease-out. Use it for arcs, spacing, staggers and anything that moves fast. (Without the tool: `renderFrames` + `tools/frame_tools.py sheet`.)
-3. **Motion lint.** `run-script lintMotion { compName }` before showing anything: fix every `warn` (constant-speed moves, layers starting on the same frame, identical durations, a background that stops, text not held long enough) or say why it is intended.
+3. **Motion lint.** `run-script lintMotion { compName }` before showing anything: fix every `warn` (constant-speed moves, layers starting on the same frame, identical durations from 3 moves up, a background that stops, text not held long enough) or say why it is intended. Read the `info` items too: `popOn` means a layer appears fully visible with no entrance, `noOvershoot` means nothing has weight, and `missingMotionBlur` matters for the final.
 4. **Numbers for timing.** `sampleProperty` around each contact or cue (landed on the beat? settled before the next change?).
 5. **Loops**: see the seam check in `reference/expressions.md`.
 
@@ -71,7 +74,7 @@ Claude cannot watch motion in real time, so never say a sequence "looks smooth".
 
 ## Rendering
 
-1. **Draft** (review copy). `addToRenderQueue { compName, renderSettingsTemplate: "Draft Settings", outputModuleTemplate: <an H.264 template>, outputPath: ".../draft.mp4" }`, then `start-render`. Draft Settings renders at draft quality, half resolution and without motion blur, so it is fast. `listRenderQueue` lists the output module templates available on this machine (H.264 templates are named like `H.264 - Match Render Settings - 15 Mbps`).
+1. **Draft** (review copy). `addToRenderQueue { compName, renderSettingsTemplate: "Draft Settings", outputModuleTemplate: <an H.264 template>, outputPath: ".../draft.mp4" }`, then `start-render`. Draft Settings renders at draft quality, half resolution and without motion blur, so it is fast. `listRenderQueue` lists the output module templates on this machine, even when the queue is empty (H.264 templates are named like `H.264 - Match Render Settings - 15 Mbps`). Without `outputModuleTemplate`, the MCP now picks one that matches the extension (`.mp4` gives H.264 at 15 Mbps) and reports it as `autoOutputModuleTemplate`. Read `warnings`: AE swaps the extension when the module can't write it (e.g. `.mp4` turns into `.mov`).
 2. **Final.** `Best Settings`, motion blur on, H.264 for delivery or ProRes (`High Quality`, `High Quality with Alpha` for transparent clips) for editing. Tell the user roughly how long it will take before starting long renders.
 3. `start-render` renders the **saved project file**: save first (`saveProject`, or pass `saveProject: true`). Poll `render-status` with the job id. AE stays responsive meanwhile, but don't edit and save the project mid-render.
 4. Sound: render the final silent, then run `ae-sound-effects` on it.
