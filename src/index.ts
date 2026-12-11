@@ -7,6 +7,8 @@ import * as os from "os";
 import * as path from "path";
 import { z } from "zod";
 import { fileURLToPath } from "url";
+import { decodePng, encodePng } from "./png.js";
+import { contactSheet, frameTimes, motionGraph, numeric, phaseTimes, type Phase, type SheetFrame, type Series } from "./preview.js";
 
 // Create an MCP server
 const server = new McpServer({
@@ -453,6 +455,8 @@ function timeoutFor(command: string): number {
   switch (command) {
     case "startRender": return 300000; // in-process render blocks AE until finished
     case "importFootage": return 60000;
+    case "renderFrames": return 180000;
+    case "lintMotion": return 120000;
     default: return 20000;
   }
 }
@@ -878,6 +882,112 @@ server.tool(
   }
 );
 
+// Motion check in one call: a contact sheet of frames across a time range, plus a graph of
+// the animated properties (values and speed), so timing, easing and spacing can be judged
+// without watching the clip in real time.
+server.tool(
+  "preview-motion",
+  "Render frames across a time range and return them as ONE contact-sheet image, plus a value/speed graph of the animated properties (orange = speed). Use it to judge timing, easing, spacing and staggers; pair with run-script lintMotion for numbers.",
+  {
+    compId: z.number().int().optional().describe("Composition id (from listCompositions)"),
+    compName: z.string().optional().describe("Composition name (alternative to compId)"),
+    start: z.number().optional().describe("Window start in seconds (default: work area start)"),
+    end: z.number().optional().describe("Window end in seconds (default: work area end)"),
+    frames: z.number().int().min(2).max(30).optional().describe("Frames on the sheet, evenly spaced (default 12)"),
+    times: z.array(z.number()).max(30).optional().describe("Exact frame times instead of even spacing"),
+    cols: z.number().int().min(1).max(8).optional().describe("Sheet columns (default: 3-4)"),
+    width: z.number().int().min(480).max(2400).optional().describe("Sheet width in px (default 1280)"),
+    properties: z.array(z.object({
+      layerName: z.string().optional(),
+      layerIndex: z.number().int().optional(),
+      path: z.union([z.string(), z.array(z.union([z.string(), z.number()]))])
+    })).max(8).optional().describe("Properties to graph; default: up to 4 animated transform properties"),
+    graph: z.boolean().optional().describe("Include the value/speed graph (default true)"),
+    mode: z.enum(["even", "phases"]).optional().describe("even (default): frames spread evenly. phases: proof frames at each move's anticipation, fastest frame, overshoot peak and settle, for the graphed properties")
+  },
+  async ({ compId, compName, start, end, frames, times, cols, width, properties, graph, mode }) => {
+    const compArgs: Record<string, unknown> = {};
+    if (compId !== undefined) compArgs.compId = compId;
+    if (compName !== undefined) compArgs.compName = compName;
+    try {
+      syncCommandPack();
+      const info = (await sendToBridge("listAnimatedProperties", { ...compArgs, max: 4 }, 30000)).parsed as Record<string, any> | null;
+      if (!info || info.status !== "success") return textResult(`preview-motion: ${JSON.stringify(info)}`, true);
+      const fps = Number(info.frameRate) || 30;
+      const a = start ?? Number(info.workAreaStart ?? 0);
+      const b = end ?? Number(info.workAreaEnd ?? info.duration);
+      if (!(b > a)) return textResult("preview-motion: end must be after start", true);
+      // Sample the properties first: the graph needs them, and phases mode picks frames from them
+      const series: Series[] = [];
+      const skipped: string[] = [];
+      if (graph !== false || mode === "phases") {
+        const wanted = properties?.length ? properties : (info.properties ?? []).map((p: any) => ({ layerName: p.layerName, layerIndex: p.layerIndex, path: p.path }));
+        const step = Math.max(1 / fps, (b - a) / 600);
+        for (const p of wanted) {
+          const label = `${p.layerName ?? "#" + p.layerIndex} / ${Array.isArray(p.path) ? p.path.join("/") : p.path}`;
+          const res = (await sendToBridge("sampleProperty", { ...compArgs, ...p, times: { start: a, end: b, step } }, 30000)).parsed as Record<string, any> | null;
+          const samples = res?.samples as Array<{ time: number; value: unknown }> | undefined;
+          const vals = samples?.map(sm => numeric(sm.value));
+          if (!samples || !vals || vals.some(v => !v)) { skipped.push(label); continue; }
+          series.push({ label, times: samples.map(sm => sm.time), values: vals as number[][] });
+        }
+      }
+      let phases: Phase[] = [];
+      let frameList: number[];
+      if (times?.length) frameList = times;
+      else if (mode === "phases") {
+        phases = phaseTimes(series, fps, frames ?? 30);
+        if (!phases.length) return textResult("preview-motion: no moves found in the graphed properties for phases mode; use mode even or pass properties", true);
+        frameList = phases.map(p => p.time);
+      } else frameList = frameTimes(a, b, frames ?? 12, fps);
+
+      // 1. frames: rendered by AE into the bridge folder, read back here (or via the panel)
+      const outDir = path.join(getBridgeDir(), "previews", `p${Date.now()}`);
+      const rendered = (await sendToBridge("renderFrames", { ...compArgs, outputDir: outDir, times: frameList, prefix: "f_" }, timeoutFor("renderFrames"))).parsed as Record<string, any> | null;
+      if (!rendered || rendered.status !== "success") return textResult(`preview-motion: renderFrames failed: ${JSON.stringify(rendered)}`, true);
+      const files: string[] = rendered.files ?? [];
+      const decoded: SheetFrame[] = [];
+      const raw: string[] = [];
+      for (let i = 0; i < files.length; i++) {
+        const b64 = await waitForFrameFile(files[i], 30000);
+        if (!b64) continue;
+        raw.push(b64);
+        try { decoded.push({ image: decodePng(Buffer.from(b64, "base64")), time: frameList[i] }); } catch { /* keep raw */ }
+      }
+      try { fs.rmSync(outDir, { recursive: true, force: true }); } catch { /* panel-side folder */ }
+      if (!raw.length) return textResult("preview-motion: no frames came back from After Effects", true);
+
+      const content: Array<{ type: "image"; data: string; mimeType: string } | { type: "text"; text: string }> = [];
+      if (decoded.length === raw.length) {
+        content.push({ type: "image", data: encodePng(contactSheet(decoded, fps, [a, b], { cols, width })).toString("base64"), mimeType: "image/png" });
+      } else {
+        // A frame we can't decode: fall back to the individual PNGs
+        for (const r of raw.slice(0, 12)) content.push({ type: "image", data: r, mimeType: "image/png" });
+      }
+
+      // 2. graph of the animated properties
+      const summary: Record<string, unknown> = { composition: info.composition, fps, window: [a, b],
+        frames: frameList.map((t, i) => ({ time: t, frame: Math.round(t * fps), ...(phases[i] ? { phase: phases[i].phase, of: phases[i].series } : {}) })) };
+      if (graph !== false && series.length) {
+        const g = motionGraph(series, [a, b], frameList, fps, width ?? 1280);
+        content.push({ type: "image", data: encodePng(g.image).toString("base64"), mimeType: "image/png" });
+        summary.graph = g.stats.map((st, i) => ({
+          panel: i + 1, property: st.label,
+          range: st.min.map((m, d) => [Number(m.toFixed(3)), Number(st.max[d].toFixed(3))]),
+          peakSpeedPerSec: Number(st.peakSpeed.toFixed(2)), peakAt: Number(st.peakSpeedTime.toFixed(3)),
+          moving: st.movingFrom === null ? null : [Number(st.movingFrom.toFixed(3)), Number((st.movingTo ?? b).toFixed(3))]
+        }));
+        summary.howToRead = "Graph panels in order of 'graph'. Thin lines: each dimension normalised to its own range (blue x, green y, pink z). Thick orange: speed, normalised to its peak. A flat orange plateau = constant speed (linear, mechanical); a sharp early peak that decays = ease-out; a value line passing its final level and coming back = overshoot. Grey ticks = the sheet's frames.";
+      }
+      if (skipped.length) summary.skipped = skipped;
+      content.push({ type: "text", text: JSON.stringify(summary, null, 2) });
+      return { content };
+    } catch (error) {
+      return textResult(String((error as Error).message ?? error), true);
+    }
+  }
+);
+
 // Background render through aerender (keeps AE and the bridge responsive)
 server.tool(
   "start-render",
@@ -980,6 +1090,9 @@ immediately and results come back in the same call (no queuing, no get-results s
 - **run-script** { script, parameters } — run any allowed command, get the result back
 - **render-frame** { compId|compName, time } — render a frame, returned as a viewable PNG
   (transparent where nothing is drawn: add a background solid when checking light-on-dark designs)
+- **preview-motion** { compId|compName, start?, end?, frames?, mode?: "even"|"phases", properties? } — one
+  contact-sheet image of the motion plus a value/speed graph; phases mode picks each move's anticipation,
+  fastest, overshoot and settle frames
 - **create-composition** — typed convenience wrapper for createComposition
 - **bridge-status** — health check: connected / busy / disconnected, AE version, round-trip ms, hub role
 - **start-render** { itemIndices?, saveProject? } — render the queue in the background with aerender
@@ -999,7 +1112,7 @@ immediately and results come back in the same call (no queuing, no get-results s
   properties + expressions + keyframes + effects + parenting in a single call.
 - **Escape hatch**: evalScript { script } runs arbitrary ExtendScript in one undo group.
 - **Verify**: getLayerProperties / getProperty / sampleProperty (expression value at time) /
-  render-frame (see the pixels).
+  render-frame (see the pixels) / preview-motion (see the motion) / lintMotion (flat-animation checks).
 
 ## Full-access commands (selection)
 - getProperty / setPropertyValue / setKeyframes / setKeyframeByPath / removeKeyframes

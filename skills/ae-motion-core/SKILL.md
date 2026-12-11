@@ -60,9 +60,10 @@ Address layers by **name**, and give every layer a clear unique name when you cr
 ## Checking
 
 1. **Stills at the beat times.** `render-frame { compName, time }` for each row of the beat sheet: one time where each state has settled, and a few mid-move. Look at every one. Fix anything clipped, overlapping, unreadable, off-brand, badly framed or empty, and check again.
-2. **Contact sheet for motion.** `renderFrames { compName, outputDir, times: [...] }` writes PNGs (they finish writing a moment after the call returns), then `python3 <mcp-repo>/tools/frame_tools.py sheet sheet.png <frames...>` (the `tools/` folder of the After Effects MCP repository; needs Pillow) and look at the sheet. Use it for arcs, spacing and anything that moves fast.
-3. **Numbers for timing.** `sampleProperty` around each contact or cue (landed on the beat? settled before the next change?).
-4. **Loops**: see the seam check in `reference/expressions.md`.
+2. **Motion preview.** `preview-motion { compName, start, end }` returns one contact sheet plus a value/speed graph of the animated properties; `mode: "phases"` puts a frame on each move's anticipation, fastest frame, overshoot peak and settle. In the graph, a flat orange plateau means constant speed (mechanical), a sharp early peak that decays means ease-out. Use it for arcs, spacing, staggers and anything that moves fast. (Without the tool: `renderFrames` + `tools/frame_tools.py sheet`.)
+3. **Motion lint.** `run-script lintMotion { compName }` before showing anything: fix every `warn` (constant-speed moves, layers starting on the same frame, identical durations, a background that stops, text not held long enough) or say why it is intended.
+4. **Numbers for timing.** `sampleProperty` around each contact or cue (landed on the beat? settled before the next change?).
+5. **Loops**: see the seam check in `reference/expressions.md`.
 
 Claude cannot watch motion in real time, so never say a sequence "looks smooth". Say what you checked (which frames, which numbers) and give the user 3–5 timestamps to watch.
 

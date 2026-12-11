@@ -84,5 +84,7 @@
   "layoutTextStack",
   "warpText",
   "textOnPath",
-  "readFrameFile"
+  "readFrameFile",
+  "listAnimatedProperties",
+  "lintMotion"
 ]

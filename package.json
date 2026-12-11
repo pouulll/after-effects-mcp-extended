@@ -28,7 +28,8 @@
     "start": "node build/index.js",
     "install-bridge": "node install-bridge.js",
     "setup": "node setup.js",
-    "postinstall": "npm run build"
+    "postinstall": "npm run build",
+    "test": "npm run build && node tests/run.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.28.0",
