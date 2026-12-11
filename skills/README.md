@@ -11,6 +11,7 @@ Claude Code skills that make videos in After Effects through this MCP server. Ea
 | [`ae-motion-broll`](ae-motion-broll/SKILL.md) | Motion-graphic B-roll for a talking-head video, timed to the speaker's words, delivered as an AE project plus rendered clips |
 | [`ae-sound-effects`](ae-sound-effects/SKILL.md) | A measured sound pass: cues from comp markers, beat grid checked, CC0 sounds placed, mixed to −16 LUFS, mix brought back into AE |
 | [`ae-object-separation`](ae-object-separation/SKILL.md) | Cut a subject out of footage with SAM 2 on your machine, as an AE track matte for text behind the subject, background swaps and glows |
+| [`ae-remotion-bridge`](ae-remotion-bridge/SKILL.md) | Remotion motion knowledge in AE terms: `interpolate`/`Easing.bezier`/`spring` configs mapped to keyframes and expressions (checked against Remotion's maths), Sequence/TransitionSeries as precomps, transitions, staggers, text highlights, plus motion quality rules |
 
 ## Install
 
