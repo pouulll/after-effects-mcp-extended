@@ -1614,6 +1614,146 @@
     });
 
     // { comp..., layerIndices (default all unlocked), offsetSeconds | bpm+beatFraction, easeOffsets: "linear"|"in"|"out" (distribution of the stagger itself), mode: "startTime"|"inPoint", reverse }
+    // ---- RENDER QUEUE: pick an output module that matches the file extension ----
+    // Without a template AE keeps the default output module (often NotchLC/ProRes .mov) and
+    // quietly swaps the requested extension, so "out.mp4" became "out.mov".
+    var OM_BY_EXT = {
+        mp4: [/H\.?264/i, /H\.?265|HEVC/i], m4v: [/H\.?264/i],
+        mov: [/Lossless with Alpha/i, /ProRes 4444/i, /High Quality with Alpha/i, /ProRes/i, /High Quality/i, /Lossless/i],
+        png: [/PNG/i], tif: [/TIFF/i], tiff: [/TIFF/i], jpg: [/JPE?G/i], jpeg: [/JPE?G/i],
+        wav: [/WAV/i, /Audio Only/i], aif: [/AIFF/i], aiff: [/AIFF/i], exr: [/EXR/i], dpx: [/DPX|Cineon/i]
+    };
+    function extOf(path) { var m = /\.([A-Za-z0-9]+)$/.exec(String(path || "")); return m ? m[1].toLowerCase() : ""; }
+    function pickOmTemplate(templates, ext) {
+        var pats = OM_BY_EXT[ext];
+        if (!pats) { return null; }
+        for (var p = 0; p < pats.length; p++) {
+            for (var t = 0; t < templates.length; t++) {
+                if (String(templates[t]).indexOf("_HIDDEN") === 0) { continue; }
+                if (pats[p].test(templates[t])) { return templates[t]; }
+            }
+        }
+        return null;
+    }
+
+    if (typeof addToRenderQueue === "function") {
+        var panelAddToRenderQueue = addToRenderQueue;
+        reg("addToRenderQueue", function (args) {
+            var res = JSON.parse(panelAddToRenderQueue(args));
+            if (res.status !== "success") { return JSON.stringify(res, null, 2); }
+            var rq = app.project.renderQueue;
+            var om = rq.item(rq.numItems).outputModule(1);
+            res.warnings = res.warnings || [];
+            var ext = extOf(args.outputPath);
+            if (!(args.outputModuleTemplate || args.outputModule) && ext) {
+                var tpl = pickOmTemplate(om.templates, ext);
+                if (tpl) {
+                    try {
+                        om.applyTemplate(tpl);
+                        om.file = new File(args.outputPath);
+                        res.autoOutputModuleTemplate = tpl;
+                    } catch (eA) { res.warnings.push("auto template '" + tpl + "' failed: " + eA.toString()); }
+                } else {
+                    res.warnings.push("No output module template matches ." + ext + "; pass outputModuleTemplate (see availableOutputModuleTemplates)");
+                }
+            }
+            try {
+                var got = extOf(om.file.fsName);
+                if (ext && got && got !== ext) {
+                    res.warnings.push("Output file is ." + got + ", not ." + ext + ": the output module's format doesn't produce ." + ext + ". Pick a matching outputModuleTemplate");
+                }
+                res.outputFile = om.file.fsName;
+            } catch (eF) {}
+            try { res.item = describeRQItem(rq.item(rq.numItems), rq.numItems); } catch (eD) {}
+            return JSON.stringify(res, null, 2);
+        });
+    }
+
+    if (typeof listRenderQueue === "function") {
+        var panelListRenderQueue = listRenderQueue;
+        // An empty queue has no item to read templates from: add the active (or first) comp briefly, read, remove.
+        reg("listRenderQueue", function (args) {
+            var res = JSON.parse(panelListRenderQueue(args));
+            if (res.status !== "success" || res.availableOutputModuleTemplates) { return JSON.stringify(res, null, 2); }
+            var comp = null;
+            try { if (app.project.activeItem instanceof CompItem) { comp = app.project.activeItem; } } catch (e0) {}
+            for (var i = 1; !comp && i <= app.project.numItems; i++) { if (app.project.item(i) instanceof CompItem) { comp = app.project.item(i); } }
+            if (!comp) { return JSON.stringify(res, null, 2); }
+            var tmp = null;
+            try {
+                tmp = app.project.renderQueue.items.add(comp);
+                res.availableRenderSettingsTemplates = tmp.templates;
+                res.availableOutputModuleTemplates = tmp.outputModule(1).templates;
+            } catch (e1) {}
+            try { if (tmp) { tmp.remove(); } } catch (e2) {}
+            return JSON.stringify(res, null, 2);
+        });
+    }
+
+    // Precomps and moving footage carry their timing in the source, so they stagger by startTime.
+    // Everything else staggers its keyframes: the layer stays visible from its in-point
+    // instead of popping on late (startTime also moves the in-point).
+    function defaultStaggerMode(layer) {
+        var src = null;
+        try { src = layer.source; } catch (e) {}
+        if (src && typeof CompItem !== "undefined" && src instanceof CompItem) { return "startTime"; }
+        try { if (src && src.mainSource && !src.mainSource.isStill && src.hasVideo) { return "startTime"; } } catch (e2) {}
+        return "keys";
+    }
+
+    function collectKeyed(group, out) {
+        for (var i = 1; i <= group.numProperties; i++) {
+            var p = group.property(i);
+            if (!p) { continue; }
+            if (p.propertyType === PropertyType.PROPERTY) {
+                try { if (p.numKeys > 0) { out.push(p); } } catch (e) {}
+            } else {
+                collectKeyed(p, out);
+            }
+        }
+        return out;
+    }
+
+    // Moves every key of a property by dt, keeping interpolation, temporal ease and spatial tangents.
+    function shiftPropKeys(prop, dt) {
+        var keys = [];
+        var spatial = false;
+        try { spatial = prop.isSpatial; } catch (e0) {}
+        for (var k = 1; k <= prop.numKeys; k++) {
+            var key = { time: prop.keyTime(k), value: prop.keyValue(k) };
+            try { key.inI = prop.keyInInterpolationType(k); key.outI = prop.keyOutInterpolationType(k); } catch (e1) {}
+            try { key.inE = prop.keyInTemporalEase(k); key.outE = prop.keyOutTemporalEase(k); } catch (e2) {}
+            try { key.cont = prop.keyTemporalContinuous(k); key.autoB = prop.keyTemporalAutoBezier(k); } catch (e3) {}
+            if (spatial) {
+                try { key.inT = prop.keyInSpatialTangent(k); key.outT = prop.keyOutSpatialTangent(k); } catch (e4) {}
+                try { key.sCont = prop.keySpatialContinuous(k); key.sAuto = prop.keySpatialAutoBezier(k); key.rov = prop.keyRoving(k); } catch (e5) {}
+            }
+            keys.push(key);
+        }
+        while (prop.numKeys > 0) { prop.removeKey(1); }
+        for (var j = 0; j < keys.length; j++) { prop.setValueAtTime(keys[j].time + dt, keys[j].value); }
+        for (var m = 0; m < keys.length; m++) {
+            var K = keys[m], n = m + 1;
+            try { if (K.inI !== undefined) { prop.setInterpolationTypeAtKey(n, K.inI, K.outI); } } catch (f1) {}
+            try { if (K.inE || K.outE) { prop.setTemporalEaseAtKey(n, K.inE || K.outE, K.outE || K.inE); } } catch (f2) {}
+            try { if (K.cont !== undefined) { prop.setTemporalContinuousAtKey(n, K.cont); prop.setTemporalAutoBezierAtKey(n, K.autoB); } } catch (f3) {}
+            if (spatial) {
+                try { if (K.inT) { prop.setSpatialTangentsAtKey(n, K.inT, K.outT); } } catch (f4) {}
+                try { if (K.sCont !== undefined) { prop.setSpatialContinuousAtKey(n, K.sCont); prop.setSpatialAutoBezierAtKey(n, K.sAuto); } } catch (f5) {}
+                try { if (K.rov) { prop.setRovingAtKey(n, true); } } catch (f6) {}
+            }
+        }
+        return keys.length;
+    }
+
+    function shiftLayerKeys(layer, dt) {
+        if (Math.abs(dt) < 1e-9) { return 0; }
+        var props = collectKeyed(layer, []);
+        var count = 0;
+        for (var i = 0; i < props.length; i++) { count += shiftPropKeys(props[i], dt); }
+        return count;
+    }
+
     reg("staggerLayers", function (args) {
         var comp = needComp(args);
         var indices = args.layerIndices;
@@ -1635,9 +1775,12 @@
                 else if (args.easeOffsets === "out") { eased = 1 - (1 - frac) * (1 - frac); }
                 var offset = eased * step * (n - 1);
                 var layer = comp.layer(indices[k]);
-                if (args.mode === "inPoint") { layer.inPoint = layer.inPoint + offset; }
+                var mode = args.mode || defaultStaggerMode(layer);
+                var entry = { index: indices[k], name: layer.name, offset: offset, mode: mode };
+                if (mode === "inPoint") { layer.inPoint = layer.inPoint + offset; }
+                else if (mode === "keys") { entry.keysShifted = shiftLayerKeys(layer, offset); }
                 else { layer.startTime = layer.startTime + offset; }
-                moved.push({ index: indices[k], name: layer.name, offset: offset });
+                moved.push(entry);
             }
             return ok({ message: n + " layers staggered", step: step, layers: moved });
         });
@@ -3553,23 +3696,44 @@
     }
 
     // { comp..., layerNames?, max (default 12) } — the animated properties worth graphing, transform first
+    function coverFraction(comp, L, t) {
+        try {
+            var bb = layerBounds(comp, L, t, false);
+            var w = Math.max(0, Math.min(bb.right, comp.width) - Math.max(bb.left, 0));
+            var h = Math.max(0, Math.min(bb.bottom, comp.height) - Math.max(bb.top, 0));
+            return (w * h) / (comp.width * comp.height);
+        } catch (e) { return 0; }
+    }
+
+    // Spreads the slots across layers (each layer's first property, then each layer's second, ...),
+    // foreground before full-frame backgrounds, so a busy background can't crowd out the hero's overshoot.
     reg("listAnimatedProperties", function (args) {
         var comp = needComp(args);
         var max = args.max || 12;
         var layers = pickLayers(comp, args);
         var out = [];
         var order = { position: 0, scale: 1, rotation: 2, opacity: 3, other: 4 };
+        var mid = comp.workAreaStart + comp.workAreaDuration / 2;
         for (var i = 0; i < layers.length; i++) {
             var tracks = animatedTracks(layers[i], 4);
+            if (!tracks.length) { continue; }
+            tracks.sort(function (x, y) { return order[x.kind] - order[y.kind]; });
+            var bg = coverFraction(comp, layers[i], mid) >= 0.9;
             for (var t = 0; t < tracks.length; t++) {
                 out.push({ layerName: layers[i].name, layerIndex: layers[i].index, path: tracks[t].path, kind: tracks[t].kind,
-                    numKeys: tracks[t].prop.numKeys, expression: !!(tracks[t].prop.expressionEnabled && tracks[t].prop.expression) });
+                    numKeys: tracks[t].prop.numKeys, expression: !!(tracks[t].prop.expressionEnabled && tracks[t].prop.expression),
+                    background: bg, _rank: t });
             }
         }
-        out.sort(function (x, y) { return (order[x.kind] - order[y.kind]) || (x.layerIndex - y.layerIndex); });
+        out.sort(function (x, y) {
+            return ((x.background ? 1 : 0) - (y.background ? 1 : 0)) || (x._rank - y._rank) || (x.layerIndex - y.layerIndex);
+        });
+        var total = out.length;
         if (out.length > max) { out = out.slice(0, max); }
+        for (var k = 0; k < out.length; k++) { delete out[k]._rank; }
         return ok({ composition: comp.name, frameRate: comp.frameRate, duration: comp.duration,
-            workAreaStart: comp.workAreaStart, workAreaEnd: comp.workAreaStart + comp.workAreaDuration, properties: out });
+            workAreaStart: comp.workAreaStart, workAreaEnd: comp.workAreaStart + comp.workAreaDuration,
+            totalAnimated: total, properties: out });
     });
 
     // { comp..., start?, end?, range?: "workArea", layerNames?, maxSamples (400), minMoveFrames (4),
@@ -3661,7 +3825,7 @@
         }
 
         // 4. uniform timing
-        if (allMoves.length >= 4) {
+        if (allMoves.length >= 3) {
             var minF = Infinity, maxF = -Infinity;
             for (var u = 0; u < allMoves.length; u++) {
                 var f = Math.round((allMoves[u].end - allMoves[u].start) / fd);
@@ -3690,13 +3854,7 @@
         var bgChecked = [];
         for (var bi = perLayer.length - 1; bi >= 0 && bgChecked.length < 2; bi--) {
             var L = perLayer[bi].layer;
-            var cover = 0;
-            try {
-                var bb = layerBounds(comp, L, (win.a + win.b) / 2, false);
-                var w = Math.max(0, Math.min(bb.right, comp.width) - Math.max(bb.left, 0));
-                var h = Math.max(0, Math.min(bb.bottom, comp.height) - Math.max(bb.top, 0));
-                cover = (w * h) / (comp.width * comp.height);
-            } catch (eB) { cover = 0; }
+            var cover = coverFraction(comp, L, (win.a + win.b) / 2);
             if (cover < 0.9) { continue; }
             var src = null;
             try { src = L.source; } catch (eSrc) {}
@@ -3728,6 +3886,24 @@
                 }
             }
             bgChecked.push(entry);
+        }
+
+        // 6b. pop-on: a layer that enters mid-window already visible, with no move at its in-point
+        for (var pi = 0; pi < perLayer.length; pi++) {
+            var PL = perLayer[pi].layer;
+            var inP = PL.inPoint;
+            if (!(inP > win.a + fd * 0.5 && inP < win.b - fd)) { continue; }
+            try { if (PL.adjustmentLayer || PL.guideLayer || !PL.enabled) { continue; } } catch (eP) {}
+            var opac = 100;
+            try { opac = PL.property("ADBE Transform Group").property("ADBE Opacity").valueAtTime(inP, false); } catch (eO) {}
+            if (opac < 50) { continue; }
+            var entering = false;
+            var pm = perLayer[pi].anyMoves || [];
+            for (var pq = 0; pq < pm.length; pq++) { if (Math.abs(pm[pq].start - inP) <= fd * 2.5) { entering = true; } }
+            if (entering) { continue; }
+            issues.push({ type: "popOn", severity: "info", layer: PL.name, time: r3(inP),
+                detail: "'" + PL.name + "' appears at " + r3(inP) + " s at " + Math.round(opac) + "% opacity with no entrance move (hard pop)",
+                fix: "If not intended: animate it in from its in-point (applyMotionPreset fade/slide), or move its in-point back. staggerLayers { mode: \"keys\" } offsets keyframes without moving in-points" });
         }
 
         // 7. text hold time

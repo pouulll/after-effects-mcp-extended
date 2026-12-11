@@ -82,7 +82,7 @@ Targeting conventions used throughout: comps accept `compName`, `compId`, or `co
 ## Motion quality
 
 - `listAnimatedProperties` — animated properties of a comp (transform first, then effects, text animators, shape and mask properties), with key counts and expression flags; `max`, `layerNames`
-- `lintMotion` — measures every transform move from sampled values (expressions included) and flags what makes animation feel flat: `constantSpeed` (linear, no acceleration), `simultaneousStart` (3+ layers start on one frame), `uniformTiming` (every move the same length), `noOvershoot`, `staticBackground` / `backgroundStops` (full-frame bottom layers that never move or stop for `backgroundIdleSeconds`), `shortTextHold` (text not held 0.4 s + 0.06 s per word), `tooFast`, `missingMotionBlur`. Returns issues with fixes plus a move list (frames, peak-to-mean speed, overshoot). Options: `start`, `end`, `range: "workArea"`, `layerNames`, `maxSamples` (400), `minMoveFrames` (4), `backgroundIdleSeconds` (1.5), `staggerMinLayers` (3)
+- `lintMotion` — measures every transform move from sampled values (expressions included) and flags what makes animation feel flat: `constantSpeed` (linear, no acceleration), `simultaneousStart` (3+ layers start on one frame), `uniformTiming` (every move the same length), `noOvershoot`, `staticBackground` / `backgroundStops` (full-frame bottom layers that never move or stop for `backgroundIdleSeconds`), `shortTextHold` (text not held 0.4 s + 0.06 s per word), `popOn` (info: a layer enters mid-comp fully visible with no entrance move), `tooFast`, `missingMotionBlur`. Returns issues with fixes plus a move list (frames, peak-to-mean speed, overshoot). Options: `start`, `end`, `range: "workArea"`, `layerNames`, `maxSamples` (400), `minMoveFrames` (4), `backgroundIdleSeconds` (1.5), `staggerMinLayers` (3)
 
 ## Project organization
 
@@ -91,7 +91,7 @@ Targeting conventions used throughout: comps accept `compName`, `compId`, or `co
 
 ## Render queue
 
-- `addToRenderQueue` — queue any comp with: Render Settings template, Output Module template, output file path, time span (`workArea`, `fullComp`, or custom `{start, duration}`), plus granular `renderSettings`/`outputSettings` key-value overrides; response lists all templates available on the system
+- `addToRenderQueue` — queue any comp with: Render Settings template, Output Module template, output file path, time span (`workArea`, `fullComp`, or custom `{start, duration}`), plus granular `renderSettings`/`outputSettings` key-value overrides; response lists all templates available on the system. Without `outputModuleTemplate`, a template matching the `outputPath` extension is picked (`.mp4` → H.264, `.mov` → lossless/ProRes with alpha, `.png` → PNG sequence) and reported as `autoOutputModuleTemplate`; a warning names any extension the module swapped. `listRenderQueue` lists templates even when the queue is empty
 - `listRenderQueue` — items with status, time spans, output modules/paths, AME availability
 - `removeRenderQueueItem` — by index
 - `startRender` — render everything queued or a subset (`itemIndices`) in the background with aerender (same as the `start-render` tool; renders the saved project file, `saveProject: true` saves first). `inProcess: true` renders inside AE instead (blocks the UI and bridge until done, server waits up to 5 minutes); `queueInAME: true` hands the queue to Adobe Media Encoder

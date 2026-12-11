@@ -1,5 +1,5 @@
 import { decodePng, encodePng, canvas, fillRect } from "../src/png";
-import { contactSheet, motionGraph, frameTimes } from "../src/preview";
+import { contactSheet, motionGraph, frameTimes, phaseTimes } from "../src/preview";
 import * as fs from "fs";
 import * as zlib from "zlib";
 import assert from "assert";
@@ -29,3 +29,15 @@ const g = motionGraph([{ label: "Title / Position", times, values: times.map(t =
 fs.writeFileSync("" + require("os").tmpdir() + "/ae-mcp-graph.png", encodePng(g.image));
 console.log('frames', frameTimes(0, 2, 12, 30).length, 'sheet', sheet.width, sheet.height, 'stats', JSON.stringify(g.stats.map(s => [s.peakSpeed.toFixed(0), s.peakSpeedTime.toFixed(2), s.movingFrom, s.movingTo])));
 console.log("png/preview tests passed");
+
+// phases: a background drifting through the whole window gets no proof frames; a move at t=0 has no "anticipation"
+{
+  const ts = Array.from({ length: 151 }, (_, i) => i / 30);
+  const drift = { label: "BG", times: ts, values: ts.map(t => [960 + 20 * Math.sin(t)]) };
+  const early = { label: "Hero", times: ts, values: ts.map(t => [t < 0.6 ? 960 * (1 - Math.pow(2, -10 * t / 0.6)) : 960]) };
+  const ph = phaseTimes([drift, early] as any, 30);
+  if (ph.some(p => p.series === "BG")) throw new Error("drift got phases: " + JSON.stringify(ph));
+  if (ph.some(p => p.phase === "anticipation")) throw new Error("anticipation at window start: " + JSON.stringify(ph));
+  if (!ph.some(p => p.series === "Hero" && p.phase === "settle")) throw new Error("hero settle missing");
+  console.log("phases drift/anticipation passed");
+}

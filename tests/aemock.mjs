@@ -2,7 +2,7 @@
 // Minimal After Effects object-model mock for exercising commands.jsx in Node.
 import fs from 'fs';
 import vm from 'vm';
-export function makeEnv() {
+export function makeEnv(pre) {
   const g = {};
   g.commandRegistry = {};
   g.PropertyType = { PROPERTY: 6012, INDEXED_GROUP: 6013, NAMED_GROUP: 6014 };
@@ -18,6 +18,7 @@ export function makeEnv() {
   g.KeyframeEase = class KeyframeEase { constructor(speed, influence) { this.speed = speed; this.influence = influence; } };
   g.CloseOptions = { DO_NOT_SAVE_CHANGES: 1, SAVE_CHANGES: 2, PROMPT_TO_SAVE_CHANGES: 3 };
   g.console = console; g.Math = Math; g.JSON = JSON; g.Infinity = Infinity;
+  if (pre) pre(g);
   vm.createContext(g);
   vm.runInContext(fs.readFileSync(process.env.CMDS || new URL('../src/scripts/commands.jsx', import.meta.url), 'utf8'), g);
   return g;

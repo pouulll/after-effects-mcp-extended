@@ -962,7 +962,7 @@ server.tool(
       layerName: z.string().optional(),
       layerIndex: z.number().int().optional(),
       path: z.union([z.string(), z.array(z.union([z.string(), z.number()]))])
-    })).max(8).optional().describe("Properties to graph; default: up to 4 animated transform properties"),
+    })).max(8).optional().describe("Properties to graph; default: up to 6 animated properties, spread across layers, foreground before full-frame backgrounds"),
     graph: z.boolean().optional().describe("Include the value/speed graph (default true)"),
     mode: z.enum(["even", "phases"]).optional().describe("even (default): frames spread evenly. phases: proof frames at each move's anticipation, fastest frame, overshoot peak and settle, for the graphed properties")
   },
@@ -972,7 +972,7 @@ server.tool(
     if (compName !== undefined) compArgs.compName = compName;
     try {
       syncCommandPack();
-      const info = (await sendToBridge("listAnimatedProperties", { ...compArgs, max: 4 }, 30000)).parsed as Record<string, any> | null;
+      const info = (await sendToBridge("listAnimatedProperties", { ...compArgs, max: 6 }, 30000)).parsed as Record<string, any> | null;
       if (!info || info.status !== "success") return textResult(`preview-motion: ${JSON.stringify(info)}`, true);
       const fps = Number(info.frameRate) || 30;
       const a = start ?? Number(info.workAreaStart ?? 0);

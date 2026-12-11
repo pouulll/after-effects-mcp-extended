@@ -163,7 +163,12 @@ export function phaseTimes(series: Series[], fps: number, max = 30): Phase[] {
         for (let d = 0; d < dims; d++) dot += (s.values[m][d] - v0[d]) * (v1[d] - v0[d]);
         if (dot / span2 > best) { best = dot / span2; over = m; }
       }
-      out.push({ time: s.times[i], phase: "anticipation", series: s.label });
+      // A move that fills most of the window is continuous drift (a breathing background, a slow push):
+      // its "fastest" frame says nothing about the hero, so it gets no proof frames.
+      const spanT = s.times[j + 1] - s.times[i];
+      if (spanT > 0.8 * (s.times[n - 1] - s.times[0])) { i = j + 1; continue; }
+      // Only a move that starts after the window opens has a frame before it to show.
+      if (i > 0) out.push({ time: s.times[i], phase: "anticipation", series: s.label });
       out.push({ time: s.times[fast + 1], phase: "fastest", series: s.label });
       if (over >= 0) out.push({ time: s.times[over], phase: "overshoot", series: s.label });
       out.push({ time: s.times[j + 1], phase: "settle", series: s.label });

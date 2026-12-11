@@ -93,7 +93,7 @@ run-script { script: "createTextLayer", parameters: { compName: "Intro", text: "
 | Comps | `createComposition`, `duplicateCompositionDeep`, `precompose`, `updateCompSettings`, `setActiveComposition` |
 | Layers | text, shape, solid, null, camera and light layers; `setLayerParent`, `moveLayer`, `splitLayer`, `setLayerSwitches` |
 | Properties | `getProperty`, `setPropertyValue`, `searchProperties`, `getLayerProperties`; any property by path, e.g. `"Contents/Rectangle 1/Rectangle Path 1/Size"` |
-| Animation | `setKeyframes`, `getKeyframes`, `applyEasing` (named curves, cubic-bezier or Remotion spring configs, as native eases or an exact expression), `quantizeKeyframes`, `staggerLayers`, `applyValueCurve`, `bpmMarkers` |
+| Animation | `setKeyframes`, `getKeyframes`, `applyEasing` (named curves, cubic-bezier or Remotion spring configs, as native eases or an exact expression), `quantizeKeyframes`, `staggerLayers` (shifts keyframes by default so layers don't pop on late; `mode: "startTime"` for precomps and footage), `applyValueCurve`, `bpmMarkers` |
 | Motion quality | `lintMotion` (flags constant-speed moves, simultaneous starts, uniform timing, backgrounds that stop, short text holds, missing motion blur), `listAnimatedProperties` |
 | Safety | `checkpoint`, `listCheckpoints`, `revertToCheckpoint` (labelled copies of the saved .aep), `buildComposition { dryRun: true }` (validates fonts, effects, layer references and key times without changing anything) |
 | Expressions | `setExpressionByPath`, `listExpressions`, `getExpressionErrors`, `bakeExpression`, `sampleProperty` |
