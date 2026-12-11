@@ -70,6 +70,8 @@ Address layers by **name**, and give every layer a clear unique name when you cr
 4. **Numbers for timing.** `sampleProperty` around each contact or cue (landed on the beat? settled before the next change?).
 5. **Loops**: see the seam check in `reference/expressions.md`.
 
+After the MCP server is updated, Claude Desktop, Codex and other agents keep running the old server until they are restarted; `bridge-status` shows a version warning when the panel and server disagree. To test a new build while an old server holds port 8790, start the new one with `AE_MCP_PORT=8791`; the panel connects to it as hub.
+
 Claude cannot watch motion in real time, so never say a sequence "looks smooth". Say what you checked (which frames, which numbers) and give the user 3–5 timestamps to watch.
 
 ## Rendering
