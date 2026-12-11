@@ -15,6 +15,8 @@ export function makeEnv() {
   g.app = { beginUndoGroup: n => g.undoLog.push('begin ' + n), endUndoGroup: () => g.undoLog.push('end'), version: '27.0', project: {} };
   g.findCompByArgs = () => g.__comp;
   g.findLayerInComp = (comp, idx, name) => { for (let i = 1; i <= comp.numLayers; i++) { const l = comp.layer(i); if ((name && l.name === name) || (idx && l.index === idx)) return l; } return null; };
+  g.KeyframeEase = class KeyframeEase { constructor(speed, influence) { this.speed = speed; this.influence = influence; } };
+  g.CloseOptions = { DO_NOT_SAVE_CHANGES: 1, SAVE_CHANGES: 2, PROMPT_TO_SAVE_CHANGES: 3 };
   g.console = console; g.Math = Math; g.JSON = JSON; g.Infinity = Infinity;
   vm.createContext(g);
   vm.runInContext(fs.readFileSync(process.env.CMDS || new URL('../src/scripts/commands.jsx', import.meta.url), 'utf8'), g);
@@ -54,3 +56,72 @@ export function comp(g, layers, o = {}) {
 export const lin = (t, a, b, v0, v1) => t <= a ? v0 : t >= b ? v1 : v0 + (v1 - v0) * (t - a) / (b - a);
 export const expoOut = (t, a, b, v0, v1) => { if (t <= a) return v0; if (t >= b) return v1; const u = (t - a) / (b - a); return v0 + (v1 - v0) * (1 - Math.pow(2, -10 * u)); };
 export const springTo = (t, a, v0, v1, w = 14, z = 0.6) => { if (t <= a) return v0; const tt = t - a, wd = w * Math.sqrt(1 - z * z); return v0 + (v1 - v0) * (1 - Math.exp(-z * w * tt) * (Math.cos(wd * tt) + z * w / wd * Math.sin(wd * tt))); };
+
+// A keyframed leaf property with the keyframe API applyEasing uses
+export function keyedProp(name, matchName, keys, vt = 5) {
+  const K = keys.map(k => ({ time: k[0], value: k[1], inType: 6612, outType: 6612, inEase: null, outEase: null }));
+  return {
+    propertyType: 6012, name, matchName, propertyValueType: vt, canSetExpression: true, _expr: '', expressionEnabled: false, expressionError: '',
+    get expression() { return this._expr; }, set expression(v) { this._expr = v; this.expressionEnabled = v !== ''; },
+    get numKeys() { return K.length; }, keyTime: k => K[k - 1].time, keyValue: k => K[k - 1].value,
+    keyInInterpolationType: k => K[k - 1].inType, keyOutInterpolationType: k => K[k - 1].outType,
+    setInterpolationTypeAtKey(k, i, o) { K[k - 1].inType = i; K[k - 1].outType = o ?? i; },
+    keyInTemporalEase: k => K[k - 1].inEase, keyOutTemporalEase: k => K[k - 1].outEase,
+    setTemporalEaseAtKey(k, i, o) { K[k - 1].inEase = i; K[k - 1].outEase = o ?? i; },
+    _keys: K, valueAtTime: () => K[0].value
+  };
+}
+
+// Evaluate an After Effects expression the way AE would for one property (enough for MCP's expressions)
+export function evalExpression(src, keys, time) {
+  const key = i => ({ time: keys[i - 1][0], value: keys[i - 1][1] });
+  const last = keys.filter(k => k[0] <= time).pop() || keys[0];
+  const add = (a, b) => Array.isArray(a) ? a.map((x, i) => x + b[i]) : a + b;
+  const sub = (a, b) => Array.isArray(a) ? a.map((x, i) => x - b[i]) : a - b;
+  const mul = (a, s) => Array.isArray(a) ? a.map(x => x * s) : a * s;
+  // AE returns the value of the last evaluated statement; emulate with eval() inside a function scope
+  const f = new Function('key', 'numKeys', 'time', 'value', 'add', 'sub', 'mul', 'return eval(arguments[7]);');
+  return f(key, keys.length, time, last[1], add, sub, mul, src);
+}
+
+// Value of a 1D segment under AE's temporal bezier (influence = fraction of the gap, speed = slope at the key)
+export function aeBezierValue(t0, v0, outEase, t1, v1, inEase, t) {
+  const T = t1 - t0;
+  const P1 = [t0 + outEase.influence / 100 * T, v0 + outEase.speed * outEase.influence / 100 * T];
+  const P2 = [t1 - inEase.influence / 100 * T, v1 - inEase.speed * inEase.influence / 100 * T];
+  const bz = (a, b, c, d, s) => (1 - s) ** 3 * a + 3 * (1 - s) ** 2 * s * b + 3 * (1 - s) * s * s * c + s ** 3 * d;
+  let lo = 0, hi = 1, s = 0.5;
+  for (let i = 0; i < 60; i++) { s = (lo + hi) / 2; if (bz(t0, P1[0], P2[0], t1, s) < t) lo = s; else hi = s; }
+  return bz(v0, P1[1], P2[1], v1, s);
+}
+
+// ExtendScript File/Folder backed by the real filesystem, and a project that lives in a file
+export function installFs(g, projectPath) {
+  const path = require_path();
+  class File {
+    constructor(p) { this.fsName = String(p); }
+    get name() { return path.basename(this.fsName); }
+    get parent() { return new Folder(path.dirname(this.fsName)); }
+    get exists() { return fsm.existsSync(this.fsName); }
+    copy(target) { try { fsm.copyFileSync(this.fsName, typeof target === 'string' ? target : target.fsName); return true; } catch { return false; } }
+    remove() { try { fsm.unlinkSync(this.fsName); return true; } catch { return false; } }
+    rename(newName) { try { const t = path.join(path.dirname(this.fsName), newName); fsm.renameSync(this.fsName, t); this.fsName = t; return true; } catch { return false; } }
+  }
+  class Folder {
+    constructor(p) { this.fsName = String(p); }
+    get exists() { return fsm.existsSync(this.fsName); }
+    create() { fsm.mkdirSync(this.fsName, { recursive: true }); return true; }
+    getFiles(mask) { const re = new RegExp('^' + String(mask || '*').replace(/\./g, '\\.').replace(/\*/g, '.*') + '$'); return fsm.readdirSync(this.fsName).filter(n => re.test(n)).map(n => fsm.statSync(path.join(this.fsName, n)).isDirectory() ? new Folder(path.join(this.fsName, n)) : new File(path.join(this.fsName, n))); }
+  }
+  g.File = File; g.Folder = Folder;
+  const state = { opened: [], closed: 0, content: 'v1' };
+  const proj = () => ({ file: new File(projectPath), numItems: 3,
+    save() { fsm.writeFileSync(projectPath, state.content); },
+    close() { state.closed++; g.app.project = { file: null }; } });
+  g.app.project = proj();
+  g.app.open = f => { state.opened.push(f.fsName); g.app.project = proj(); state.content = fsm.readFileSync(f.fsName, 'utf8'); return g.app.project; };
+  return state;
+}
+import fsm from 'fs';
+import { createRequire } from 'module';
+const require_path = () => createRequire(import.meta.url)('path');

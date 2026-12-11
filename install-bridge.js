@@ -1,145 +1,133 @@
 // install-bridge.js
-// Script to install the After Effects MCP Bridge to the ScriptUI Panels folder
+// Installs the After Effects MCP bridge panel (mcp-bridge-auto.jsx) for EVERY After Effects
+// version on this machine, so a newer AE never runs without it or with an old copy.
+//
+// macOS: into each version's per-user Scripts folder
+//   ~/Library/Preferences/Adobe/After Effects/<NN.x>/Scripts/ScriptUI Panels/
+//   (After Effects loads it from there; no admin password needed).
+//   `--app-folder` installs into /Applications/Adobe After Effects <year>/Scripts/ScriptUI Panels/ instead (admin).
+// Windows: into each version's ...\Support Files\Scripts\ScriptUI Panels\ (elevated copy).
 import { execSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
 
-// ES Modules replacement for __dirname
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-// Detect platform
-const isMac = process.platform === 'darwin';
-const isWindows = process.platform === 'win32';
+// AE_MCP_PLATFORM / AE_MCP_APP_BASE exist for tests (simulate a Mac's /Applications)
+const platform = process.env.AE_MCP_PLATFORM || process.platform;
+const isMac = platform === 'darwin';
+const useAppFolder = !isMac || process.argv.includes('--app-folder');
 
-// Possible After Effects installation paths (common locations)
-const possiblePaths = isMac
-  ? [
-      '/Applications/Adobe After Effects 2026',
-      '/Applications/Adobe After Effects 2025',
-      '/Applications/Adobe After Effects 2024',
-      '/Applications/Adobe After Effects 2023',
-      '/Applications/Adobe After Effects 2022',
-      '/Applications/Adobe After Effects 2021'
-    ]
-  : [
-      'C:\\Program Files\\Adobe\\Adobe After Effects 2026',
-      'C:\\Program Files\\Adobe\\Adobe After Effects 2025',
-      'C:\\Program Files\\Adobe\\Adobe After Effects 2024',
-      'C:\\Program Files\\Adobe\\Adobe After Effects 2023',
-      'C:\\Program Files\\Adobe\\Adobe After Effects 2022',
-      'C:\\Program Files\\Adobe\\Adobe After Effects 2021'
-    ];
-
-// Find valid After Effects installation
-let afterEffectsPath = null;
-for (const testPath of possiblePaths) {
-  if (fs.existsSync(testPath)) {
-    afterEffectsPath = testPath;
-    break;
-  }
-}
-
-if (!afterEffectsPath) {
-  console.error('Error: Could not find After Effects installation.');
-  console.error('Please manually copy the bridge script to your After Effects ScriptUI Panels folder.');
-  console.error('Source: build/scripts/mcp-bridge-auto.jsx');
-  if (isMac) {
-    console.error('Target: /Applications/Adobe After Effects [VERSION]/Scripts/ScriptUI Panels/');
-  } else {
-    console.error('Target: C:\\Program Files\\Adobe\\Adobe After Effects [VERSION]\\Support Files\\Scripts\\ScriptUI Panels\\');
-  }
-  process.exit(1);
-}
-
-// Define source and destination paths
 const sourceScript = path.join(__dirname, 'build', 'scripts', 'mcp-bridge-auto.jsx');
-const destinationFolder = isMac
-  ? path.join(afterEffectsPath, 'Scripts', 'ScriptUI Panels')
-  : path.join(afterEffectsPath, 'Support Files', 'Scripts', 'ScriptUI Panels');
-const destinationScript = path.join(destinationFolder, 'mcp-bridge-auto.jsx');
-
-// Ensure source script exists
 if (!fs.existsSync(sourceScript)) {
   console.error(`Error: Source script not found at ${sourceScript}`);
   console.error('Please run "npm run build" first to generate the script.');
   process.exit(1);
 }
+const sourceContent = fs.readFileSync(sourceScript);
+const versionMatch = /MCP_BRIDGE_VERSION\s*=\s*"([^"]+)"/.exec(sourceContent.toString('utf8'));
+const bridgeVersion = versionMatch ? versionMatch[1] : 'unknown';
 
-// Create destination folder if it doesn't exist
-if (!fs.existsSync(destinationFolder)) {
-  try {
-    fs.mkdirSync(destinationFolder, { recursive: true });
-  } catch (error) {
-    console.error(`Error creating destination folder: ${error.message}`);
-    console.error('You may need administrative privileges to install the script.');
-    process.exit(1);
-  }
-}
-
-// Verify a copy actually landed (guards against silent elevation failures)
-function verifyInstalled() {
-  try {
-    const srcSize = fs.statSync(sourceScript).size;
-    const dst = fs.statSync(destinationScript);
-    return dst.size === srcSize && srcSize > 0;
-  } catch {
-    return false;
-  }
-}
-
-// Copy the script
+// --- find installed After Effects versions -------------------------------------------------
+const appBase = process.env.AE_MCP_APP_BASE || (isMac ? '/Applications' : 'C:\\Program Files\\Adobe');
+let installs = [];
 try {
-  console.log(`Installing bridge script to ${destinationScript}...`);
+  installs = fs.readdirSync(appBase)
+    .map(name => ({ name, m: /^Adobe After Effects (\d{4})$/.exec(name) }))
+    .filter(x => x.m)
+    .map(x => ({ year: Number(x.m[1]), major: Number(x.m[1]) - 2000, appPath: path.join(appBase, x.name) }))
+    .sort((a, b) => b.year - a.year);
+} catch { /* no app folder */ }
 
+if (!installs.length) {
+  console.error('Error: Could not find any After Effects installation in ' + appBase + '.');
+  console.error('Easiest fix: in After Effects, File > Scripts > Install ScriptUI Panel..., pick:');
+  console.error(`  ${sourceScript}`);
+  process.exit(1);
+}
+
+function appPanelsFolder(inst) {
+  return isMac ? path.join(inst.appPath, 'Scripts', 'ScriptUI Panels')
+    : path.join(inst.appPath, 'Support Files', 'Scripts', 'ScriptUI Panels');
+}
+
+// Per-user folders for one major version: every existing "<major>.x" prefs folder, or "<major>.0"
+function userPanelsFolders(inst) {
+  const prefsRoot = path.join(os.homedir(), 'Library', 'Preferences', 'Adobe', 'After Effects');
+  let versions = [];
+  try { versions = fs.readdirSync(prefsRoot).filter(v => v.split('.')[0] === String(inst.major)); } catch { /* none yet */ }
+  if (!versions.length) versions = [`${inst.major}.0`];
+  return versions.map(v => path.join(prefsRoot, v, 'Scripts', 'ScriptUI Panels'));
+}
+
+function sameAsSource(file) {
+  try { return fs.readFileSync(file).equals(sourceContent); } catch { return false; }
+}
+
+function copyElevated(destFolder) {
+  const dest = path.join(destFolder, 'mcp-bridge-auto.jsx');
   if (isMac) {
-    // Try direct copy first; if blocked, use the native macOS admin dialog.
-    // Stage via /tmp first: macOS privacy protection (TCC) blocks even root
-    // from reading Downloads/Documents/Desktop, so the elevated cp must read
-    // from an unprotected location.
-    try {
-      fs.copyFileSync(sourceScript, destinationScript);
-    } catch {
-      const staged = path.join(os.tmpdir(), 'mcp-bridge-auto.jsx');
-      fs.copyFileSync(sourceScript, staged); // unprivileged read works here
-      const shellCmd = `cp '${staged}' '${destinationScript}' && chmod 644 '${destinationScript}'`;
-      const osa = `do shell script "${shellCmd.replace(/"/g, '\\"')}" with administrator privileges`;
-      execSync(`osascript -e "${osa.replace(/"/g, '\\"')}"`, { stdio: 'inherit' });
-      fs.unlinkSync(staged);
-    }
+    // Stage via /tmp: macOS privacy protection blocks even root from reading Downloads/Documents
+    const staged = path.join(os.tmpdir(), 'mcp-bridge-auto.jsx');
+    fs.copyFileSync(sourceScript, staged);
+    const shellCmd = `mkdir -p '${destFolder}' && cp '${staged}' '${dest}' && chmod 644 '${dest}'`;
+    const osa = `do shell script "${shellCmd.replace(/"/g, '\\"')}" with administrator privileges`;
+    execSync(`osascript -e "${osa.replace(/"/g, '\\"')}"`, { stdio: 'inherit' });
+    fs.unlinkSync(staged);
   } else {
-    // Use PowerShell with elevated privileges on Windows (-Wait so we can verify)
     const command = `
-      Start-Process PowerShell -Verb RunAs -Wait -ArgumentList "-Command Copy-Item -Path '${sourceScript.replace(/\\/g, '\\\\')}' -Destination '${destinationScript.replace(/\\/g, '\\\\')}' -Force"
+      Start-Process PowerShell -Verb RunAs -Wait -ArgumentList "-Command New-Item -ItemType Directory -Force -Path '${destFolder.replace(/\\/g, '\\\\')}'; Copy-Item -Path '${sourceScript.replace(/\\/g, '\\\\')}' -Destination '${dest.replace(/\\/g, '\\\\')}' -Force"
     `;
     execSync(`powershell -Command "${command}"`, { stdio: 'inherit' });
   }
+}
 
-  if (!verifyInstalled()) {
-    throw new Error('Copy did not complete — the destination file is missing or incomplete.');
+function install(destFolder, elevatedFallback) {
+  const dest = path.join(destFolder, 'mcp-bridge-auto.jsx');
+  if (sameAsSource(dest)) return 'up to date';
+  try {
+    fs.mkdirSync(destFolder, { recursive: true });
+    fs.copyFileSync(sourceScript, dest);
+  } catch (error) {
+    if (!elevatedFallback) throw error;
+    copyElevated(destFolder);
   }
+  if (!sameAsSource(dest)) throw new Error('copy did not complete');
+  return 'installed';
+}
 
-  console.log('Bridge script installed and verified!');
-  console.log('\nImportant next steps:');
-  console.log('1. Open After Effects');
-  if (isMac) {
-    console.log('2. Go to After Effects > Settings > Scripting & Expressions');
-  } else {
-    console.log('2. Go to Edit > Preferences > Scripting & Expressions');
+console.log(`Bridge panel version ${bridgeVersion}`);
+let failures = 0;
+for (const inst of installs) {
+  const targets = useAppFolder ? [appPanelsFolder(inst)] : userPanelsFolders(inst);
+  for (const folder of targets) {
+    try {
+      const result = install(folder, useAppFolder);
+      console.log(`  After Effects ${inst.year}: ${result} -> ${folder}`);
+    } catch (error) {
+      failures++;
+      console.error(`  After Effects ${inst.year}: FAILED (${error.message}) -> ${folder}`);
+    }
   }
-  console.log('3. Enable "Allow Scripts to Write Files and Access Network"');
-  console.log('4. Restart After Effects');
-  console.log('5. Open the bridge panel: Window > mcp-bridge-auto.jsx');
-} catch (error) {
-  console.error(`Error installing script: ${error.message}`);
-  console.error('\nEasiest fix — let After Effects install it for you (no admin/terminal needed):');
-  console.error('1. In After Effects: File > Scripts > Install ScriptUI Panel...');
-  console.error(`2. Pick: ${sourceScript}`);
-  console.error('3. Restart After Effects, then open Window > mcp-bridge-auto.jsx');
-  console.error('\nOr copy manually:');
-  console.error(`   From: ${sourceScript}`);
-  console.error(`   To:   ${destinationScript}`);
+  if (!useAppFolder) {
+    const appCopy = path.join(appPanelsFolder(inst), 'mcp-bridge-auto.jsx');
+    if (fs.existsSync(appCopy) && !sameAsSource(appCopy)) {
+      console.warn(`  After Effects ${inst.year}: an OLDER copy is also in ${appCopy}.`);
+      console.warn(`    Remove it (admin) or update it with: npm run install-bridge -- --app-folder`);
+    }
+  }
+}
+
+console.log('\nNext steps:');
+console.log(`1. In After Effects: ${isMac ? 'After Effects > Settings' : 'Edit > Preferences'} > Scripting & Expressions >`);
+console.log('   enable "Allow Scripts to Write Files and Access Network"');
+console.log('2. Restart After Effects, then open Window > mcp-bridge-auto.jsx');
+console.log('3. Call bridge-status: it reports the panel version and warns if it is out of date');
+if (failures) {
+  console.error(`\n${failures} install(s) failed. Fallback: in After Effects, File > Scripts > Install ScriptUI Panel..., pick:`);
+  console.error(`  ${sourceScript}`);
   process.exit(1);
 }

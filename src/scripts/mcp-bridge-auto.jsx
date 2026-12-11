@@ -3,6 +3,9 @@
 // bridge hub over a local TCP socket and runs the commands it hands over.
 // Install into Scripts/ScriptUI Panels, then open Window > mcp-bridge-auto.jsx.
 
+// Reported by __ping so the server can tell when this installed panel is out of date.
+var MCP_BRIDGE_VERSION = "2.1.0";
+
 // --- Function Definitions ---
 
 // --- createComposition (from createComposition.jsx) --- 
@@ -2648,7 +2651,7 @@ function setBridgeStatus(text) {
         if (msg.command === "__ping") {
             // Fast health check — no project access, no command pack reload
             return JSON.stringify({
-                status: "success", alive: true, aeVersion: app.version,
+                status: "success", alive: true, aeVersion: app.version, bridgeVersion: MCP_BRIDGE_VERSION,
                 _commandId: msg.id || null
             });
         }

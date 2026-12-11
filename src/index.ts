@@ -13,7 +13,7 @@ import { contactSheet, frameTimes, motionGraph, numeric, phaseTimes, type Phase,
 // Create an MCP server
 const server = new McpServer({
   name: "AfterEffectsServer",
-  version: "2.0.0"
+  version: "2.1.0"
 });
 
 // ES Modules replacement for __dirname
@@ -676,6 +676,45 @@ const BUILTIN_SCRIPTS = [
   "startRender"
 ];
 
+// ---------------------------------------------------------------------------
+// Safety switches (environment variables in the MCP client config)
+//   AE_MCP_READONLY=1      only inspection, previews and lint run; nothing in the project changes
+//   AE_MCP_DISABLE_EVAL=1  block evalScript and executeMenuCommand (arbitrary ExtendScript / menu items)
+// ---------------------------------------------------------------------------
+const truthy = (v: string | undefined) => /^(1|true|yes|on)$/i.test(v ?? "");
+const READ_ONLY = truthy(process.env.AE_MCP_READONLY);
+const EVAL_DISABLED = truthy(process.env.AE_MCP_DISABLE_EVAL);
+const READ_ONLY_SCRIPTS = new Set([
+  "listCompositions", "getProjectInfo", "getLayerInfo", "listFootage", "listProjectItems", "getLayerBounds", "listRenderQueue",
+  "getProperty", "listLayerEffects", "getKeyframes", "getSelection", "listLayers", "getExpression", "listExpressions",
+  "getExpressionErrors", "sampleProperty", "listMarkers", "listGuides", "getProjectSettings", "saveFrameToPng", "readFrameFile",
+  "renderFrames", "lintComp", "getLayerProperties", "searchProperties", "listAnimatedProperties", "lintMotion", "listCheckpoints"
+]);
+const EVAL_SCRIPTS = new Set(["evalScript", "executeMenuCommand"]);
+
+/** Why a command may not run under the current switches, or null if it may. */
+export function policyBlock(script: string, params: Record<string, unknown> = {}, flags = { readOnly: READ_ONLY, evalDisabled: EVAL_DISABLED }): string | null {
+  if (flags.evalDisabled && EVAL_SCRIPTS.has(script)) {
+    return `"${script}" is disabled (AE_MCP_DISABLE_EVAL is set). Use the dedicated commands instead.`;
+  }
+  if (script === "batch") {
+    const ops = Array.isArray(params.operations) ? params.operations as Array<{ command?: string; args?: Record<string, unknown> }> : [];
+    for (const op of ops) {
+      const why = policyBlock(String(op.command ?? ""), op.args ?? {}, flags);
+      if (why) return `batch: ${why}`;
+    }
+    return null;
+  }
+  if (flags.readOnly) {
+    if (script === "buildComposition" && params.dryRun) return null;
+    if (!READ_ONLY_SCRIPTS.has(script)) {
+      return `"${script}" changes the project and the server is in read-only mode (AE_MCP_READONLY is set). ` +
+        `Allowed: ${[...READ_ONLY_SCRIPTS].join(", ")}, buildComposition with dryRun, batch of those.`;
+    }
+  }
+  return null;
+}
+
 function textResult(text: string, isError = false) {
   return { content: [{ type: "text" as const, text }], ...(isError ? { isError: true } : {}) };
 }
@@ -714,6 +753,9 @@ server.tool(
       );
     }
 
+    const blocked = policyBlock(script, parameters);
+    if (blocked) return textResult(`Error: ${blocked}`, true);
+
     // Keep the panel's hot-loadable command pack up to date
     syncCommandPack();
 
@@ -736,6 +778,14 @@ server.tool(
   }
 );
 
+// Version of the panel this server ships (build/scripts/mcp-bridge-auto.jsx)
+function expectedBridgeVersion(): string | null {
+  try {
+    const m = /MCP_BRIDGE_VERSION\s*=\s*"([^"]+)"/.exec(fs.readFileSync(path.join(SCRIPTS_DIR, "mcp-bridge-auto.jsx"), "utf8"));
+    return m ? m[1] : null;
+  } catch { return null; }
+}
+
 // Health check: verifies AE + panel are reachable and reports round-trip time
 server.tool(
   "bridge-status",
@@ -743,7 +793,8 @@ server.tool(
   {},
   async () => {
     const st = await getBridgeStatus();
-    const base = { role: st.role, port: st.port, hubPid: st.hubPid, followers: st.followers, queued: st.queued };
+    const base = { role: st.role, port: st.port, hubPid: st.hubPid, followers: st.followers, queued: st.queued,
+      policy: { readOnly: READ_ONLY, evalDisabled: EVAL_DISABLED } };
     if (st.role === "starting") {
       return textResult(JSON.stringify({ status: "starting", message: "This MCP server is (re)electing a bridge hub. Try again in a moment.", ...base }, null, 2), true);
     }
@@ -769,9 +820,19 @@ server.tool(
     const start = Date.now();
     try {
       const response = await sendToBridge("__ping", {}, 5000);
+      const expected = expectedBridgeVersion();
+      const panelVersion = typeof response.parsed?.bridgeVersion === "string" ? response.parsed.bridgeVersion as string : null;
+      const panelWarning = !panelVersion
+        ? `The open bridge panel predates version reporting (older than ${expected ?? "this server"}). Commands still work (the command pack hot-loads), but update the panel: npm run install-bridge, then restart After Effects.`
+        : (expected && panelVersion !== expected)
+          ? `The open bridge panel is version ${panelVersion}; this server ships ${expected}. Run npm run install-bridge, then restart After Effects.`
+          : undefined;
       return textResult(JSON.stringify({
         status: "connected",
         aeVersion: response.parsed?.aeVersion ?? "unknown",
+        panelVersion: panelVersion ?? "unknown (old panel)",
+        expectedPanelVersion: expected ?? "unknown",
+        ...(panelWarning ? { panelWarning } : {}),
         roundTripMs: Date.now() - start,
         ...base
       }, null, 2));
@@ -997,6 +1058,7 @@ server.tool(
     saveProject: z.boolean().optional().describe("Save the open project first if it has unsaved changes (default false: refuse instead)")
   },
   async ({ itemIndices, saveProject }) => {
+    if (READ_ONLY && saveProject) return textResult("Error: saveProject is not allowed in read-only mode (AE_MCP_READONLY is set)", true);
     try {
       return textResult(JSON.stringify(await startAerenderJob({ itemIndices, saveProject }), null, 2));
     } catch (error) {
@@ -1054,6 +1116,8 @@ server.tool(
     }).optional().describe("Background color of the composition (RGB values 0-255)")
   },
   async (params) => {
+    const blocked = policyBlock("createComposition", params);
+    if (blocked) return textResult(`Error: ${blocked}`, true);
     try {
       const response = await sendToBridge("createComposition", params, timeoutFor("createComposition"));
       return textResult(response.raw);
@@ -1111,6 +1175,10 @@ immediately and results come back in the same call (no queuing, no get-results s
   undo group; buildComposition { comp|compId, layers: [...] } builds comp + layers +
   properties + expressions + keyframes + effects + parenting in a single call.
 - **Escape hatch**: evalScript { script } runs arbitrary ExtendScript in one undo group.
+- **Easing**: applyEasing { layerName, path, curve: "expoOut" | [x1,y1,x2,y2] | spring: {stiffness, damping, mass} }
+  shapes the motion between existing keys (native eases when possible, exact expression otherwise).
+- **Safety**: checkpoint { label } before a risky step, revertToCheckpoint { name } to go back;
+  buildComposition { ..., dryRun: true } validates a spec without touching the project.
 - **Verify**: getLayerProperties / getProperty / sampleProperty (expression value at time) /
   render-frame (see the pixels) / preview-motion (see the motion) / lintMotion (flat-animation checks).
 

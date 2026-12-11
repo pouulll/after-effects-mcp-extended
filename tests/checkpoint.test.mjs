@@ -1,0 +1,33 @@
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import assert from 'assert';
+import { makeEnv, installFs } from './aemock.mjs';
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ae-cp-'));
+const projPath = path.join(dir, 'Show.aep');
+fs.writeFileSync(projPath, 'v0');
+const g = makeEnv();
+const st = installFs(g, projPath);
+const R = (n, a = {}) => JSON.parse(g.commandRegistry[n](a));
+try {
+  st.content = 'v1';
+  const a = R('checkpoint', { label: 'after layout' });
+  assert.equal(a.status, 'success', JSON.stringify(a)); assert.equal(fs.readFileSync(a.checkpoint.path, 'utf8'), 'v1');
+  assert(/Show__\d{8}-\d{6}__after-layout\.aep$/.test(a.checkpoint.name), a.checkpoint.name);
+  await new Promise(r => setTimeout(r, 1100));
+  st.content = 'v2-broken';
+  const b = R('checkpoint', { label: 'broken' });
+  assert.equal(R('listCheckpoints').checkpoints.length, 2);
+  assert.equal(R('listCheckpoints').checkpoints[0].label, 'broken', 'newest first');
+  await new Promise(r => setTimeout(r, 1100));
+  const rv = R('revertToCheckpoint', { name: a.checkpoint.name });
+  assert.equal(rv.status, 'success', JSON.stringify(rv));
+  assert.equal(fs.readFileSync(projPath, 'utf8'), 'v1', 'project file has the checkpoint content');
+  assert.equal(st.closed, 1); assert.deepEqual(st.opened, [projPath]);
+  assert.equal(fs.readFileSync(rv.safetyCheckpoint, 'utf8'), 'v2-broken', 'pre-revert safety copy');
+  assert(!fs.existsSync(projPath + '.restore'));
+  assert.equal(R('revertToCheckpoint', { name: 'nope.aep' }).status, 'error');
+  g.app.project = { file: null };
+  assert(/Save the project first/.test(R('checkpoint').message));
+  console.log('checkpoint tests passed');
+} finally { fs.rmSync(dir, { recursive: true, force: true }); }
