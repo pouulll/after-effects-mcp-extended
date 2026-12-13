@@ -1,6 +1,6 @@
 ---
 name: ae-sound-effects
-description: Add a measured sound pass to a video made in Adobe After Effects through the After Effects MCP server. Reads the sound cues from the comp's markers, renders a silent master with aerender, checks the music's beat grid against the kick drums, lands cuts on the beat, places one real sound effect per cue from a CC0 library, mixes to -16 LUFS with true peaks below -4 dBFS measured on the exported MP4, and brings the final mix back into the After Effects project. Use when someone wants sound effects, sound design or music added to an After Effects animation, or says it sounds like cheap beeps.
+description: Add a measured sound pass to a video made in Adobe After Effects through the After Effects MCP server. Reads the sound cues from the comp's markers, renders a silent master with aerender, checks the music's beat grid against the kick drums, lands cuts on the beat, places one real sound effect per cue from a CC0 library, mixes to -16 LUFS with true peaks below -4 dBFS measured on the exported MP4 (and re-normalises to EBU R128 -23 LUFS for TV), and brings the final mix back into the After Effects project. Use when someone wants sound effects, sound design or music added to an After Effects animation, or says it sounds like cheap beeps.
 ---
 
 # Sound effects (After Effects)
@@ -75,6 +75,25 @@ It checks the beat grid (librosa sometimes locks onto the off-beat; the script c
 It flags cues more than 40 ms from a beat. Errors that **grow** through the video mean the animation's tempo doesn't match the track (fix the tempo, see `ae-motion-core`, "Music first"); a **constant** offset means the music should start a little earlier or later.
 
 **Big moves on the beat.** The log reports each cut's distance from the nearest beat in ms. In After Effects the timeline is yours to change, so prefer fixing the **animation**: shift the scene's layers and keyframes (and their marker) onto the beat, re-render the silent master and run again. If you can't move the animation, move where the music starts instead (the script searches offsets).
+
+### Broadcast (TV) loudness
+
+The script mixes for web (−16 LUFS, true peak −4 dBFS). TV playout in Latvia and the EU wants
+**EBU R128: −23 LUFS integrated (±0.5), true peak ≤ −1 dBTP, 48 kHz 24-bit PCM**; social versions
+want about −14 LUFS. Never deliver the web mix to TV. Re-normalise the finished mix with a
+two-pass loudnorm and re-measure (`broadcast-delivery` has the measuring commands):
+
+```bash
+ffmpeg -i sound/out/after.mp4 -af loudnorm=I=-23:TP=-2:LRA=15:print_format=json -f null - 2>&1 | tail -12   # pass 1: read measured_*
+ffmpeg -i sound/out/after.mp4 -af loudnorm=I=-23:TP=-2:LRA=15:measured_I=<..>:measured_TP=<..>:measured_LRA=<..>:measured_thresh=<..>:offset=<..>:linear=true \
+  -ar 48000 -c:a pcm_s24le sound/out/mix_tv.wav
+```
+TP −2 leaves headroom for the encoder; the delivered file must measure ≤ −1 dBTP. Lay `mix_tv.wav`
+under the ProRes master. If the channel publishes its own spec, it wins.
+
+Sync (Chion's synchresis, see `motion-direction/references/literature.md`): pick few hit points,
+the hero moment and the big structural changes, and let the rest breathe. A hit on every letter
+reads as cheap beeps.
 
 ## 5. Bring the mix back into After Effects
 

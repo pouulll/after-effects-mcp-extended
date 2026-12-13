@@ -5,7 +5,7 @@ description: Foundation for making motion graphics in Adobe After Effects throug
 
 # After Effects motion core
 
-The other `ae-*` skills describe *what* to make. This one is *how* to make it in After Effects with the MCP tools, so every skill builds, checks and renders the same way.
+The other `ae-*` skills describe *what* to make (`ae-broadcast-graphics` for TV packages: lower thirds, .mogrt, wipes; the `ae-explainer-*` skills for product promos). This one is *how* to make it in After Effects with the MCP tools, so every skill builds, checks and renders the same way.
 
 Requires the After Effects MCP server with the bridge panel open in AE (`bridge-status` reports `connected`). If it reports `busy`, AE is rendering or showing a dialog: wait, don't queue more work.
 
@@ -36,9 +36,9 @@ Address layers by **name**, and give every layer a clear unique name when you cr
 
 ## Before building
 
-1. **Comp settings.** 1920×1080 (16:9) or 1080×1920 (9:16), the frame rate the brief or footage needs (25 or 30; 60 only if asked), duration from the beat sheet. One main comp; each scene a precomp only if it needs its own camera or reuse.
+1. **Comp settings.** 1920×1080 (16:9) or 1080×1920 (9:16), the frame rate the brief or footage needs, duration from the beat sheet. Broadcast and TV work in Latvia/Europe is **25 fps** (1080p25, or 1080i50 if the channel asks); use 30 only for web pieces that ask for it, 60 only if asked. One main comp; each scene a precomp only if it needs its own camera or reuse.
 2. **Music first, then the beat grid.** Settle the music in the brief and measure its tempo before animating anything (`librosa.beat.beat_track` on the track, in the `ae-sound-effects` environment). Build the grid at *that* tempo: add `bpmMarkers` to the main comp and put every big change on a beat (one beat = 60/BPM s). A grid only 2.3 BPM off (120 against a 122.3 BPM track) was already about 180 ms off the music by 9.5 s in the Relay example. If the tempo changes after the build, don't re-key everything: put the animation in a precomp, time-stretch that layer (`stretch` = old beat ÷ new beat × 100, rounded to a whole number of frames for loops), scale the main comp's own keyframes and markers by the same factor, and make cross-comp expressions read `valueAtTime(sourceTime(time))`.
-3. **Fonts are the user's choice.** Skills never name or pick typefaces; every brief asks. To offer real options, list the installed families with their styles and PostScript names:
+3. **Fonts are the user's choice.** Skills never name or pick typefaces; every brief asks. If the project already has look rules (STATUS.md or project memory name the font, e.g. a TV package), that **is** the user's choice: use it without asking again. To offer real options, list the installed families with their styles and PostScript names:
    ```
    evalScript { script: "var fams = app.fonts.allFonts, out = []; for (var i = 0; i < fams.length; i++) { var f = fams[i]; if (f && f.length) { var st = []; for (var j = 0; j < f.length; j++) st.push(f[j].styleName + '=' + f[j].postScriptName); out.push(f[0].familyName + ': ' + st.join(', ')); } } out;" }
    ```
@@ -77,7 +77,7 @@ Claude cannot watch motion in real time, so never say a sequence "looks smooth".
 ## Rendering
 
 1. **Draft** (review copy). `addToRenderQueue { compName, renderSettingsTemplate: "Draft Settings", outputModuleTemplate: <an H.264 template>, outputPath: ".../draft.mp4" }`, then `start-render`. Draft Settings renders at draft quality, half resolution and without motion blur, so it is fast. `listRenderQueue` lists the output module templates on this machine, even when the queue is empty (H.264 templates are named like `H.264 - Match Render Settings - 15 Mbps`). Without `outputModuleTemplate`, the MCP now picks one that matches the extension (`.mp4` gives H.264 at 15 Mbps) and reports it as `autoOutputModuleTemplate`. Read `warnings`: AE swaps the extension when the module can't write it (e.g. `.mp4` turns into `.mov`).
-2. **Final.** `Best Settings`, motion blur on, H.264 for delivery or ProRes (`High Quality`, `High Quality with Alpha` for transparent clips) for editing. Tell the user roughly how long it will take before starting long renders.
+2. **Final.** `Best Settings`, motion blur on, H.264 for web delivery or ProRes (`High Quality`, `High Quality with Alpha` for transparent clips) for editing. Anything going to TV or a client goes through `broadcast-delivery` first (spec sheet, safe areas, ProRes 422 HQ / 4444, legal levels, R128 loudness, ffprobe check). Tell the user roughly how long it will take before starting long renders.
 3. `start-render` renders the **saved project file**: save first (`saveProject`, or pass `saveProject: true`). Poll `render-status` with the job id. AE stays responsive meanwhile, but don't edit and save the project mid-render.
 4. Sound: render the final silent, then run `ae-sound-effects` on it.
 
