@@ -118,6 +118,35 @@ Editors in Premiere get a template with only the controls they need.
 6. Test in Premiere (or ask Paul to): long name, short name, diacritics, title off, a 10 s and a
    4 s clip. A .mogrt that fails one of these goes back.
 
+### Footage inside a .mogrt must open on Windows (Pārslēdzam gadu, Dec 2026)
+
+The lower-third .mogrt opened on Windows with correct text, layout and fonts, but the curtain
+loops showed as colour bars (offline). Cause: Paul's Mac has the **Resolume DXV** plug-in, which
+takes over importing ProRes .mov files in AE. The .aep inside the .mogrt records that importer,
+and Premiere without the plug-in can't open the clip. Two 18 Dec "fixes" (save down to 26,
+apiVersion change, relative paths) missed it, because the Mac still found the clips in a
+`/private/tmp/...` folder, so the Mac test proved nothing.
+
+Rules for any .mogrt that carries footage:
+- **Codec:** loops and textures inside a .mogrt are **H.264 .mp4** (or a PNG sequence when alpha
+  is needed). Never DXV/HAP/NotchLC, and avoid .mov on this Mac at all: Resolume DXV can grab it.
+  H.264 also keeps the .mogrt small (curtains: 167 MB → ~15 MB).
+  `ffmpeg -i loop.mov -c:v libx264 -crf 16 -pix_fmt yuv420p -r 25 -an loop.mp4`
+- **Location:** footage lives in the project folder (`<project>/mogrt_src/`), never in /tmp or a
+  scratch dir, and is imported fresh into the AE project before export.
+- **Export natively** from the oldest AE the editors' Premiere supports (AE 2026 for Premiere 26.x).
+  Don't hand-repack or patch definition.json/aegraphic zips.
+- **Preflight before sending** (unzip a copy: the .mogrt is a zip, `project.aegraphic` inside is
+  another zip with the .aep and footage):
+  1. every footage file is inside the zip, and `ffprobe` shows h264 or png;
+  2. `strings *.aep | grep -i -E "dxv|resolume|hap|notch|/tmp/|/Users/"` finds nothing;
+  3. the original footage folder is moved away, then the .mogrt imported into Premiere still
+     plays (on the Mac with the DXV plug-in disabled, or ideally on the Windows PC).
+- **Fonts:** non-Adobe fonts (LSM Lexend Deca) are not embedded. Tell the editor which fonts to
+  install; list PostScript names with the delivery.
+- **Versions:** an updated .mogrt gets a new version in the file name; editors remove the old one
+  from Graphics Templates, and clips already on the timeline keep the old template until replaced.
+
 ## 5. Bugs, idents and end cards
 
 - **Corner bug:** inside graphics safe (top right is the usual), a loop of N frames with the
