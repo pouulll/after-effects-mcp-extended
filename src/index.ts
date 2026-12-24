@@ -8,12 +8,13 @@ import * as path from "path";
 import { z } from "zod";
 import { fileURLToPath } from "url";
 import { decodePng, encodePng } from "./png.js";
-import { contactSheet, frameTimes, motionGraph, numeric, phaseTimes, type Phase, type SheetFrame, type Series } from "./preview.js";
+import { compareSheet, contactSheet, frameTimes, motionGraph, numeric, phaseTimes, type Phase, type SheetFrame, type Series } from "./preview.js";
+import { loopSeam, probeVideo, videoFrame } from "./video.js";
 
 // Create an MCP server
 const server = new McpServer({
   name: "AfterEffectsServer",
-  version: "2.1.0"
+  version: "2.2.0"
 });
 
 // ES Modules replacement for __dirname
@@ -456,7 +457,10 @@ function timeoutFor(command: string): number {
     case "startRender": return 300000; // in-process render blocks AE until finished
     case "importFootage": return 60000;
     case "renderFrames": return 180000;
-    case "lintMotion": return 120000;
+    case "lintMotion":
+    case "lintLayout":
+    case "checkLoop":
+    case "preflightDelivery": return 120000;
     default: return 20000;
   }
 }
@@ -688,7 +692,8 @@ const READ_ONLY_SCRIPTS = new Set([
   "listCompositions", "getProjectInfo", "getLayerInfo", "listFootage", "listProjectItems", "getLayerBounds", "listRenderQueue",
   "getProperty", "listLayerEffects", "getKeyframes", "getSelection", "listLayers", "getExpression", "listExpressions",
   "getExpressionErrors", "sampleProperty", "listMarkers", "listGuides", "getProjectSettings", "saveFrameToPng", "readFrameFile",
-  "renderFrames", "lintComp", "getLayerProperties", "searchProperties", "listAnimatedProperties", "lintMotion", "listCheckpoints"
+  "renderFrames", "lintComp", "getLayerProperties", "searchProperties", "listAnimatedProperties", "lintMotion", "listCheckpoints",
+  "lintLayout", "checkLoop", "preflightDelivery", "listFontAxes"
 ]);
 const EVAL_SCRIPTS = new Set(["evalScript", "executeMenuCommand"]);
 
@@ -1049,6 +1054,70 @@ server.tool(
   }
 );
 
+// Render comp frames through the panel and decode them, in the order of `times`.
+async function renderCompFrames(compArgs: Record<string, unknown>, times: number[]): Promise<SheetFrame[]> {
+  const outDir = path.join(getBridgeDir(), "previews", `r${Date.now()}`);
+  const rendered = (await sendToBridge("renderFrames", { ...compArgs, outputDir: outDir, times, prefix: "f_" }, timeoutFor("renderFrames"))).parsed as Record<string, any> | null;
+  if (!rendered || rendered.status !== "success") throw new Error(`renderFrames failed: ${JSON.stringify(rendered)}`);
+  const out: SheetFrame[] = [];
+  const files: string[] = rendered.files ?? [];
+  for (let i = 0; i < files.length; i++) {
+    const b64 = await waitForFrameFile(files[i], 30000);
+    if (!b64) throw new Error(`After Effects returned no frame at ${times[i]} s`);
+    out.push({ image: decodePng(Buffer.from(b64, "base64")), time: times[i] });
+  }
+  try { fs.rmSync(outDir, { recursive: true, force: true }); } catch { /* panel-side folder */ }
+  return out;
+}
+
+// Look at a video file: the rendered draft, or a reference clip, on its own or next to a comp.
+server.tool(
+  "review-video",
+  "Look at a video file on disk as ONE contact sheet: a finished render, or a reference clip to learn timing from. With compId/compName, shows the reference and the comp side by side at the same moments. With loop: true, measures whether the file loops without a jump. Needs ffmpeg.",
+  {
+    path: z.string().describe("Absolute path of the video file"),
+    start: z.number().min(0).optional().describe("Window start in seconds (default 0)"),
+    end: z.number().optional().describe("Window end in seconds (default: end of the file)"),
+    frames: z.number().int().min(2).max(24).optional().describe("Frames on the sheet (default 12; 6 when comparing)"),
+    compId: z.number().int().optional().describe("Compare with this composition"),
+    compName: z.string().optional().describe("Compare with this composition (alternative to compId)"),
+    compStart: z.number().min(0).optional().describe("Comp time that matches 'start' in the file (default 0)"),
+    loop: z.boolean().optional().describe("Compare the step from the last frame back to the first with the steps around it"),
+    width: z.number().int().min(480).max(2400).optional().describe("Sheet width in px (default 1280)")
+  },
+  async ({ path: file, start, end, frames, compId, compName, compStart, loop, width }) => {
+    try {
+      const info = await probeVideo(file);
+      const a = start ?? 0, b = Math.min(end ?? info.duration, info.duration);
+      if (!(b > a)) return textResult(`review-video: empty window (the file is ${info.duration.toFixed(2)} s long)`, true);
+      const comparing = compId !== undefined || compName !== undefined;
+      const list = frameTimes(a, b, frames ?? (comparing ? 6 : 12), info.fps);
+      const ref: SheetFrame[] = [];
+      for (const t of list) ref.push({ image: await videoFrame(file, t, info), time: t });
+      const summary: Record<string, unknown> = { file, ...info, window: [a, b], times: list };
+      let sheet;
+      if (comparing) {
+        const shift = (compStart ?? 0) - a;
+        const compArgs = { ...(compId !== undefined ? { compId } : {}), ...(compName !== undefined ? { compName } : {}) };
+        syncCommandPack();
+        const mine = await renderCompFrames(compArgs, list.map(t => t + shift));
+        sheet = compareSheet(ref, mine, info.fps, { width });
+        summary.rows = "Each pair: the file on top (white label), the comp underneath (orange label), at the same moment";
+        summary.compTimes = list.map(t => Number((t + shift).toFixed(4)));
+      } else {
+        sheet = contactSheet(ref, info.fps, [a, b], { width });
+      }
+      if (loop) summary.loop = await loopSeam(file, info);
+      return { content: [
+        { type: "image" as const, data: encodePng(sheet).toString("base64"), mimeType: "image/png" },
+        { type: "text" as const, text: JSON.stringify(summary, null, 2) }
+      ] };
+    } catch (error) {
+      return textResult(`review-video: ${(error as Error).message ?? error}`, true);
+    }
+  }
+);
+
 // Background render through aerender (keeps AE and the bridge responsive)
 server.tool(
   "start-render",
@@ -1157,6 +1226,8 @@ immediately and results come back in the same call (no queuing, no get-results s
 - **preview-motion** { compId|compName, start?, end?, frames?, mode?: "even"|"phases", properties? } — one
   contact-sheet image of the motion plus a value/speed graph; phases mode picks each move's anticipation,
   fastest, overshoot and settle frames
+- **review-video** { path, compName?, compStart?, loop? } — contact sheet of a rendered file or a reference
+  clip; with a comp, both side by side at the same moments; loop: true measures the loop seam
 - **create-composition** — typed convenience wrapper for createComposition
 - **bridge-status** — health check: connected / busy / disconnected, AE version, round-trip ms, hub role
 - **start-render** { itemIndices?, saveProject? } — render the queue in the background with aerender
@@ -1182,7 +1253,15 @@ immediately and results come back in the same call (no queuing, no get-results s
 - **Verify**: getLayerProperties / getProperty / sampleProperty (expression value at time) /
   render-frame (see the pixels) / preview-motion (see the motion) / lintMotion (flat-animation checks).
 
+- **Before delivery**: lintLayout (safe area, small text, overlaps, near-miss alignment), checkLoop (does every
+  property close at the seam), preflightDelivery { target: "mogrt" | "render" } (fonts, footage formats and paths,
+  plug-ins, expression errors, exposed controls).
+
 ## Full-access commands (selection)
+- styleTextRange { ranges: [{ match: "2027", font, fillColor }] } — mixed styles in one text layer (AE 24.3+)
+- listFontAxes / animateFontAxis { axis: "wght", from, to, mode: "layer"|"characters" } — variable fonts (AE 26+)
+- createParametricMesh { type: "cube", options, bevel } — native 3D meshes (AE 26.3+)
+- setTrackMatte { layerName, matteLayer, type } — any layer as matte (AE 23+); addProtectedRegion for .mogrt
 - getProperty / setPropertyValue / setKeyframes / setKeyframeByPath / removeKeyframes
 - setExpressionByPath / getExpression / listExpressions / getExpressionErrors / bakeExpression
 - getLayerProperties / searchProperties / listLayers / listLayerEffects / getKeyframes

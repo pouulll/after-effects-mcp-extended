@@ -37,6 +37,26 @@ export function contactSheet(frames: SheetFrame[], fps: number, window: [number,
   return img;
 }
 
+/** Pairs of frames, the reference above the comp, so timing and framing can be compared moment by moment. */
+export function compareSheet(reference: SheetFrame[], own: SheetFrame[], fps: number, opts: { width?: number } = {}): Image {
+  const n = Math.min(reference.length, own.length);
+  const cols = Math.min(n, n <= 4 ? 2 : 3), rows = Math.ceil(n / cols), gap = 6, labelH = 16;
+  const width = opts.width ?? 1280;
+  const tileW = Math.floor((width - gap * (cols + 1)) / cols);
+  const tall = (f: SheetFrame) => Math.round(tileW * f.image.height / f.image.width);
+  const refH = tall(reference[0]), ownH = tall(own[0]);
+  const cellH = refH + ownH + 2 * labelH;
+  const img = canvas(width, gap + rows * (cellH + gap), BG);
+  for (let i = 0; i < n; i++) {
+    const x = gap + (i % cols) * (tileW + gap), y = gap + Math.floor(i / cols) * (cellH + gap);
+    text(img, `f${Math.round(reference[i].time * fps)}  ${reference[i].time.toFixed(2)}s`, x + 2, y + 3, LABEL, 2);
+    drawScaled(img, reference[i].image, x, y + labelH, tileW, refH);
+    text(img, `${own[i].time.toFixed(2)}s`, x + 2, y + labelH + refH + 3, ACCENT, 2);
+    drawScaled(img, own[i].image, x, y + 2 * labelH + refH, tileW, ownH);
+  }
+  return img;
+}
+
 export interface Series {
   label: string;
   times: number[];

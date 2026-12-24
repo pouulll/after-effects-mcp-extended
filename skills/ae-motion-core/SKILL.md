@@ -28,6 +28,7 @@ Requires the After Effects MCP server with the bridge panel open in AE (`bridge-
 - `batch` runs many commands in one round trip; `run-script` runs one.
 - `setKeyframes`, `setExpressionByPath` (reports `expressionError`), `setPropertyValue`, `setTextProperties`, `addProperty` (text animators, shape operators), `setShapePath`, `setLayerParent`, `setLayerSwitches`, `updateCompSettings`, `precompose`, `setMarker`/`listMarkers`, `bpmMarkers`.
 - Layout: `layoutTextStack`, `fitTextToBox`, `alignLayers`, `distributeLayers`, `setAnchorPoint`, `warpText`, `textOnPath`.
+- Type and 3D: `styleTextRange` (one word heavier or in the accent colour inside a single text layer; don't split a line into layers for that), `listFontAxes` / `animateFontAxis` (variable fonts, AE 26+), `createParametricMesh` (AE 26.3+), `setTrackMatte` (any layer as the matte).
 - Inspection: `getLayerProperties`, `searchProperties` (find a property path), `sampleProperty` (numbers at times), `getExpressionErrors`.
 - `evalScript` is the escape hatch for anything else (ExtendScript, one undo group).
 - `render-frame` returns a frame as an image; `start-render` / `render-status` render the comp in the background with aerender.
@@ -67,8 +68,10 @@ Address layers by **name**, and give every layer a clear unique name when you cr
 1. **Stills at the beat times.** `render-frame { compName, time }` for each row of the beat sheet: one time where each state has settled, and a few mid-move. Look at every one. Fix anything clipped, overlapping, unreadable, off-brand, badly framed or empty, and check again.
 2. **Motion preview.** `preview-motion { compName, start, end }` returns one contact sheet plus a value/speed graph of the animated properties; `mode: "phases"` puts a frame on each move's anticipation, fastest frame, overshoot peak and settle. In the graph, a flat orange plateau means constant speed (mechanical), a sharp early peak that decays means ease-out. Use it for arcs, spacing, staggers and anything that moves fast. (Without the tool: `renderFrames` + `tools/frame_tools.py sheet`.)
 3. **Motion lint.** `run-script lintMotion { compName }` before showing anything: fix every `warn` (constant-speed moves, layers starting on the same frame, identical durations from 3 moves up, a background that stops, text not held long enough) or say why it is intended. Read the `info` items too: `popOn` means a layer appears fully visible with no entrance, `noOvershoot` means nothing has weight, and `missingMotionBlur` matters for the final.
-4. **Numbers for timing.** `sampleProperty` around each contact or cue (landed on the beat? settled before the next change?).
-5. **Loops**: see the seam check in `reference/expressions.md`.
+4. **Layout lint.** `run-script lintLayout { compName }` measures every text layer while it holds: outside the safe area, too small, overlapping, or a few pixels off a shared edge or the centre line. It sees text layers of that comp only, so look at logos, contrast and precomps yourself.
+5. **Numbers for timing.** `sampleProperty` around each contact or cue (landed on the beat? settled before the next change?).
+6. **Loops**: `run-script checkLoop { compName }`, then `review-video { path, loop: true }` on the render. `seamless: "unproven"` means something in `unchecked` (video, particles, time remap) still needs the render check.
+7. **The render itself**: `review-video { path }` on the finished file. With a reference clip, `review-video { path: <clip>, compName, compStart }` puts the clip and your comp side by side at the same moments.
 
 After the MCP server is updated, Claude Desktop, Codex and other agents keep running the old server until they are restarted; `bridge-status` shows a version warning when the panel and server disagree. To test a new build while an old server holds port 8790, start the new one with `AE_MCP_PORT=8791`; the panel connects to it as hub.
 
@@ -79,7 +82,8 @@ Claude cannot watch motion in real time, so never say a sequence "looks smooth".
 1. **Draft** (review copy). `addToRenderQueue { compName, renderSettingsTemplate: "Draft Settings", outputModuleTemplate: <an H.264 template>, outputPath: ".../draft.mp4" }`, then `start-render`. Draft Settings renders at draft quality, half resolution and without motion blur, so it is fast. `listRenderQueue` lists the output module templates on this machine, even when the queue is empty (H.264 templates are named like `H.264 - Match Render Settings - 15 Mbps`). Without `outputModuleTemplate`, the MCP now picks one that matches the extension (`.mp4` gives H.264 at 15 Mbps) and reports it as `autoOutputModuleTemplate`. Read `warnings`: AE swaps the extension when the module can't write it (e.g. `.mp4` turns into `.mov`).
 2. **Final.** `Best Settings`, motion blur on, H.264 for web delivery or ProRes (`High Quality`, `High Quality with Alpha` for transparent clips) for editing. Anything going to TV or a client goes through `broadcast-delivery` first (spec sheet, safe areas, ProRes 422 HQ / 4444, legal levels, R128 loudness, ffprobe check). Tell the user roughly how long it will take before starting long renders.
 3. `start-render` renders the **saved project file**: save first (`saveProject`, or pass `saveProject: true`). Poll `render-status` with the job id. AE stays responsive meanwhile, but don't edit and save the project mid-render.
-4. Sound: render the final silent, then run `ae-sound-effects` on it.
+4. Before a final render on a file that travelled or changed fonts: `preflightDelivery { compName, target: "render" }`.
+5. Sound: render the final silent, then run `ae-sound-effects` on it.
 
 ## Deliver
 

@@ -8,7 +8,7 @@ Let Claude and other AI agents work in Adobe After Effects: build comps, animate
 ## What's in the box
 
 **The MCP server**
-- **115+ commands**: compositions, layers, shapes, text, masks, effects, cameras, keyframes, expressions, markers, rendering, plus procedural and layout tools.
+- **125+ commands**: compositions, layers, shapes, text, masks, effects, cameras, keyframes, expressions, markers, rendering, plus procedural and layout tools.
 - **Results come straight back.** Each command runs over a local socket and returns its result in the same call; `render-frame` returns a frame as an image the agent can look at.
 - **Many agent sessions, one After Effects.** The first server becomes a hub and the others route through it; if it closes, another takes over.
 - **Renders that don't freeze AE.** Full renders run in a separate process with `aerender`.
@@ -72,10 +72,11 @@ After Effects doesn't let scripts listen on sockets, so the **bridge panel** ins
 
 | Tool | What it does |
 |---|---|
-| `run-script` | Runs any of the 115+ commands and returns its result |
+| `run-script` | Runs any of the 125+ commands and returns its result |
 | `bridge-status` | `connected`, `busy` (AE is rendering or blocked by a dialog) or `disconnected`, plus AE version, round-trip time, hub/follower role, the safety switches, and a warning when the open panel is older than the server |
 | `render-frame` | Renders one frame and returns it as an image. Areas with no layer are transparent |
 | `preview-motion` | One contact-sheet image of the motion over a time range (evenly spaced, or each move's anticipation / fastest / overshoot / settle frames) plus a value/speed graph of the animated properties |
+| `review-video` | Shows a rendered file or a reference clip as one contact sheet, next to a comp if you name one, and tests whether a loop is seamless. Needs ffmpeg |
 | `start-render` | Renders the render queue in the background with `aerender`; returns a job id |
 | `render-status` / `cancel-render` | Follows or stops a background render |
 | `create-composition` | Typed shortcut for creating a comp |
@@ -95,6 +96,8 @@ run-script { script: "createTextLayer", parameters: { compName: "Intro", text: "
 | Properties | `getProperty`, `setPropertyValue`, `searchProperties`, `getLayerProperties`; any property by path, e.g. `"Contents/Rectangle 1/Rectangle Path 1/Size"` |
 | Animation | `setKeyframes`, `getKeyframes`, `applyEasing` (named curves, cubic-bezier or Remotion spring configs, as native eases or an exact expression), `quantizeKeyframes`, `staggerLayers` (shifts keyframes by default so layers don't pop on late; `mode: "startTime"` for precomps and footage), `applyValueCurve`, `bpmMarkers` |
 | Motion quality | `lintMotion` (flags constant-speed moves, simultaneous starts, uniform timing, backgrounds that stop, short text holds, missing motion blur), `listAnimatedProperties` |
+| Delivery checks | `lintLayout` (safe area, small or overlapping text, near-miss alignment), `checkLoop` (value and speed at the seam), `preflightDelivery` (fonts, footage, plug-ins and controls of a .mogrt or render), `addProtectedRegion` |
+| Type & 3D | `styleTextRange` (mixed styles in one layer), `listFontAxes` / `animateFontAxis` (variable fonts), `createParametricMesh`, `setTrackMatte` |
 | Safety | `checkpoint`, `listCheckpoints`, `revertToCheckpoint` (labelled copies of the saved .aep), `buildComposition { dryRun: true }` (validates fonts, effects, layer references and key times without changing anything) |
 | Expressions | `setExpressionByPath`, `listExpressions`, `getExpressionErrors`, `bakeExpression`, `sampleProperty` |
 | Text layout | `layoutTextStack` (type-scale hierarchy fitted to the layout), `fitTextToBox`, `alignLayers`, `distributeLayers`, `setAnchorPoint`, `warpText`, `textOnPath` |
@@ -146,7 +149,7 @@ Two switches, set as environment variables in the MCP client config, narrow what
 
 | Variable | Effect |
 |---|---|
-| `AE_MCP_READONLY=1` | Only inspection, previews and lint run (`list*`, `get*`, `sampleProperty`, `lintMotion`, `render-frame`, `preview-motion`, `buildComposition` with `dryRun`…). Use it to audit someone else's project |
+| `AE_MCP_READONLY=1` | Only inspection, previews and lint run (`list*`, `get*`, `sampleProperty`, `lintMotion`, `lintLayout`, `checkLoop`, `preflightDelivery`, `render-frame`, `review-video`, `preview-motion`, `buildComposition` with `dryRun`…). Use it to audit someone else's project |
 | `AE_MCP_DISABLE_EVAL=1` | Blocks `evalScript` and `executeMenuCommand`. Note that the `ae-*` skills build scenes with `evalScript`, so leave it off for skill-driven builds |
 
 ## Development
@@ -163,6 +166,7 @@ npm test        # builds, then runs tests/ (commands.jsx against an After Effect
 | `src/scripts/commands.jsx` | Hot-reloadable command pack, synced to `~/Documents/ae-mcp-bridge/` and reloaded by the panel when it changes |
 | `src/scripts/commands-manifest.json` | Pack commands that `run-script` allows |
 | `src/png.ts`, `src/preview.ts` | Dependency-free PNG codec, contact sheets and motion graphs for `preview-motion` |
+| `src/video.ts` | Frames and loop measurements from video files (ffmpeg) for `review-video` |
 | `tests/` | `aemock.mjs` (After Effects object model mock), `fake-panel.ts` (bridge panel over the real socket protocol), unit and integration tests |
 | `skills/` | The Claude Code skills |
 | `setup.js`, `install-bridge.js` | Installers |

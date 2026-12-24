@@ -74,7 +74,7 @@ Sound: none. TV lower thirds are silent unless the package says otherwise.
 **Checks.** Test the longest real name and title the channel uses, one short name ("Ēra"), a
 name with diacritics on capitals, and two-line titles. Render each at the hold frame
 (`render-frame`) and look: box padding equal on both sides, nothing outside graphics safe, text
-not touching the box edge. Then `lintMotion` and `preview-motion { mode: "phases" }`.
+not touching the box edge. Then `lintLayout` (5 % graphics safe is its default), `lintMotion` and `preview-motion { mode: "phases" }`.
 
 ## 3. Transitions, wipes and stingers
 
@@ -111,11 +111,14 @@ Editors in Premiere get a template with only the controls they need.
    Check each with `prop.canAddToMotionGraphicsTemplate(c)` first; it returns false for
    properties that can't be exposed.
 3. **Duration that stretches.** Mark the in and out animations as protected regions (comp
-   markers covering the in and the out, with Protected Region on, set in the marker dialog if
-   scripting it fails) so Premiere stretches only the hold when the editor changes the clip length.
+   markers covering the in and the out, `addProtectedRegion { start, end }` for each) so Premiere
+   stretches only the hold when the editor changes the clip length.
 4. **Fonts.** Text controls allow font changes only if you enable it; leave it off for a locked package.
-5. Export: `c.exportAsMotionGraphicsTemplate(true, "<path>/LT_Name+Title_v003.mogrt")`.
-6. Test in Premiere (or ask Paul to): long name, short name, diacritics, title off, a 10 s and a
+5. **Preflight:** `preflightDelivery { compName, target: "mogrt" }` until `ready` is true. It catches
+   .mov and temp-folder footage, missing and non-embedded fonts, plug-in effects, broken expressions,
+   missing controls and protected regions.
+6. Export: `c.exportAsMotionGraphicsTemplate(true, "<path>/LT_Name+Title_v003.mogrt")`.
+7. Test in Premiere (or ask Paul to): long name, short name, diacritics, title off, a 10 s and a
    4 s clip. A .mogrt that fails one of these goes back.
 
 ### Footage inside a .mogrt must open on Windows (Pārslēdzam gadu, Dec 2026)
@@ -136,7 +139,8 @@ Rules for any .mogrt that carries footage:
   scratch dir, and is imported fresh into the AE project before export.
 - **Export natively** from the oldest AE the editors' Premiere supports (AE 2026 for Premiere 26.x).
   Don't hand-repack or patch definition.json/aegraphic zips.
-- **Preflight before sending** (unzip a copy: the .mogrt is a zip, `project.aegraphic` inside is
+- **Preflight the exported file before sending**, also when `preflightDelivery` was clean: it reads
+  file names, not codecs or importers (unzip a copy: the .mogrt is a zip, `project.aegraphic` inside is
   another zip with the .aep and footage):
   1. every footage file is inside the zip, and `ffprobe` shows h264 or png;
   2. `strings *.aep | grep -i -E "dxv|resolume|hap|notch|/tmp/|/Users/"` finds nothing;
@@ -150,7 +154,7 @@ Rules for any .mogrt that carries footage:
 ## 5. Bugs, idents and end cards
 
 - **Corner bug:** inside graphics safe (top right is the usual), a loop of N frames with the
-  seam checked (`broadcast-delivery` loops), subtle texture only, nothing that flashes.
+  seam checked (`checkLoop`, then `broadcast-delivery` loops), subtle texture only, nothing that flashes.
 - **Ident / sting:** follows `motion-direction` in full (four gates, one hero moment); the logo
   lands on a frame you can name and holds ≥ 2 s.
 - **End card:** grid-aligned, hold ≥ 3 s, safe for the channel's own end-credit squeeze.

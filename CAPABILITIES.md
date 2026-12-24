@@ -12,6 +12,7 @@ Targeting conventions used throughout: comps accept `compName`, `compId`, or `co
 | `bridge-status` | Health check: `connected` / `busy` / `disconnected`, AE version, round-trip latency, hub/follower role |
 | `render-frame` | Render one frame and return it as an inline PNG image |
 | `preview-motion` | Render frames across a time range (evenly, or at each move's anticipation / fastest / overshoot / settle frames) and return ONE contact-sheet image plus a value/speed graph of the animated properties |
+| `review-video` | Contact sheet of a video file on disk: a finished render, or a reference clip. With `compName`, the clip and the comp side by side at the same moments (`compStart` lines them up); `loop: true` compares the step from last frame to first with the steps around it (`seamless` / `jump` / `held frame`). Needs ffmpeg (`AE_FFMPEG_DIR` if it isn't in a usual folder) |
 | `start-render` | Render the render queue in the background with aerender; returns a job id |
 | `render-status` / `cancel-render` | Follow or stop a background render job |
 | `get-help` | Usage guide and script list |
@@ -84,6 +85,24 @@ Targeting conventions used throughout: comps accept `compName`, `compId`, or `co
 - `listAnimatedProperties` — animated properties of a comp (transform first, then effects, text animators, shape and mask properties), with key counts and expression flags; `max`, `layerNames`
 - `lintMotion` — measures every transform move from sampled values (expressions included) and flags what makes animation feel flat: `constantSpeed` (linear, no acceleration), `simultaneousStart` (3+ layers start on one frame), `uniformTiming` (every move the same length), `noOvershoot`, `staticBackground` / `backgroundStops` (full-frame bottom layers that never move or stop for `backgroundIdleSeconds`), `shortTextHold` (text not held 0.4 s + 0.06 s per word), `popOn` (info: a layer enters mid-comp fully visible with no entrance move), `tooFast`, `missingMotionBlur`. Returns issues with fixes plus a move list (frames, peak-to-mean speed, overshoot). Options: `start`, `end`, `range: "workArea"`, `layerNames`, `maxSamples` (400), `minMoveFrames` (4), `backgroundIdleSeconds` (1.5), `staggerMinLayers` (3)
 
+## Delivery checks
+
+All read-only.
+
+- `lintLayout` — measures text layers while they hold: `clipped`, `outsideSafeArea` (default 5%, EBU R95 graphics safe), `smallText` (`minTextPx`, default 2.2% of the comp height), `textOverlap` (only layers on screen together), and the near misses `almostCentred` / `almostAligned` (`alignTolerance`, 6 px). Options `times`, `layerNames`, `safeArea`
+- `checkLoop` — compares every animated property one frame after the end with the start, and the speed on both sides: `valueJump`, `speedJump` (the loop hitches), `layerPops`. Whole turns count as closed, precomps are followed. `seamless` is `true`, `false` or `"unproven"`, with `unchecked` naming what keyframes can't prove (video footage, time remap, particle effects)
+- `preflightDelivery { target: "mogrt" | "render" }` — walks nested comps: missing or temporary footage, `.mov`/`.mxf` inside a .mogrt, missing and non-embedded fonts, third-party effects, expression errors, exposed controls, template name, protected regions. Lists all fonts and footage. It reads file names, not codecs, so check an `.mp4` with ffprobe
+- `addProtectedRegion { start, end }` — comp marker that Premiere never stretches
+
+## Newer After Effects features
+
+Each says which version it needs when the running one is too old.
+
+- `styleTextRange { ranges: [{ match, occurrence? } | { start, end }, …styles] }` — different font, size, colour, tracking, baseline shift or stroke for parts of one text layer (24.3+)
+- `listFontAxes { layerName } | { query }`, `animateFontAxis { axis, from, to, start, duration, mode }` — variable fonts (26.0+). `mode: "layer"` keys the axis for the whole text, `"characters"` sweeps it through the letters. Values are checked against the font's range; the returned `keyedPath` goes straight into `applyEasing`
+- `createParametricMesh { type, options, bevel }` — cube, sphere, plane, torus, cone, cylinder (26.3+, Advanced 3D renderer)
+- `setTrackMatte { layerName, matteLayer, type, hideMatte } | { remove: true }` — any layer as the matte, not only the one above (23+)
+
 ## Project organization
 
 - `moveItemsToFolder` — move any existing items (single or batch, by id or name) into a folder (created if missing), to another folder by id, or back to root; guards against folder-into-own-subtree moves
@@ -117,7 +136,7 @@ All of these measure real on-screen bounds (parenting, scale and rotation includ
 - All results are structured JSON with timestamps and executed-command echo
 - Panel connects out to the server over localhost TCP (ports 8790–8794); `~/Documents/ae-mcp-bridge/` holds `port.json`, the synced command pack and temporary preview frames
 - The panel reports its version (`MCP_BRIDGE_VERSION`); `bridge-status` warns when the open panel is older than the server's. `npm run install-bridge` installs it for every After Effects version found (macOS: each version's per-user `Scripts/ScriptUI Panels`, no admin; `--app-folder` for the app folder) and reports stale copies
-- Safety switches: `AE_MCP_READONLY=1` (inspection, previews, lint and dry runs only) and `AE_MCP_DISABLE_EVAL=1` (no `evalScript` / `executeMenuCommand`)
+- Safety switches: `AE_MCP_READONLY=1` (inspection, previews, lint, delivery checks and dry runs only) and `AE_MCP_DISABLE_EVAL=1` (no `evalScript` / `executeMenuCommand`)
 
 ## Known limitations
 

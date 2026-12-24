@@ -4229,6 +4229,467 @@
             numItems: proj ? proj.numItems : null });
     });
 
+    // ==================== DELIVERY CHECKS ====================
+    // Read-only checks for broadcast work: layout, loop seams, and what breaks on another machine.
+
+    function textDocOf(layer, t) {
+        try { return layer.property("ADBE Text Properties").property("ADBE Text Document").valueAtTime(t, false); } catch (e) { return null; }
+    }
+
+    function opacityAt(layer, t) {
+        try { return layer.property("ADBE Transform Group").property("ADBE Opacity").valueAtTime(t, false); } catch (e) { return 100; }
+    }
+
+    // { comp..., times? [s], layerNames?, safeArea (default 0.05 = EBU R95 graphics safe; "title" 0.1, "action" 0.05, or a fraction),
+    //   minTextPx (default 2.2% of comp height), alignTolerance (px, default 6) }
+    // Text layers are measured while they hold (middle of their time on screen), or at the given times.
+    reg("lintLayout", function (args) {
+        var comp = needComp(args);
+        var frac = 0.05;
+        if (args.safeArea !== undefined && args.safeArea !== null) {
+            frac = args.safeArea === "title" ? 0.1 : (args.safeArea === "action" ? 0.05 : parseFloat(args.safeArea));
+            if (isNaN(frac) || frac < 0 || frac >= 0.5) { fail("safeArea must be title|action|<fraction 0..0.5>"); }
+        }
+        var minPx = args.minTextPx || comp.height * 0.022;
+        var tol = (args.alignTolerance !== undefined) ? args.alignTolerance : 6;
+        var safe = { left: comp.width * frac, top: comp.height * frac, right: comp.width * (1 - frac), bottom: comp.height * (1 - frac) };
+        var layers = pickLayers(comp, args), texts = [], i, j;
+        for (i = 0; i < layers.length; i++) { if (layers[i] instanceof TextLayer) { texts.push(layers[i]); } }
+
+        var times = [];
+        if (args.times && args.times.length) { times = args.times.slice(0); }
+        else {
+            for (i = 0; i < texts.length; i++) {
+                var tIn = Math.max(0, texts[i].inPoint), tOut = Math.min(comp.duration, texts[i].outPoint);
+                if (tOut <= tIn) { continue; }
+                var mid = Math.round((tIn + tOut) / 2 / comp.frameDuration) * comp.frameDuration, seen = false;
+                for (j = 0; j < times.length; j++) { if (Math.abs(times[j] - mid) < comp.frameDuration / 2) { seen = true; } }
+                if (!seen) { times.push(mid); }
+            }
+        }
+        var issues = [], done = {}, measured = [];
+        function add(key, issue) { if (!done[key]) { done[key] = true; issues.push(issue); } }
+
+        for (var ti = 0; ti < times.length; ti++) {
+            var t = times[ti], vis = [];
+            for (i = 0; i < texts.length; i++) {
+                var l = texts[i];
+                if (t < l.inPoint || t >= l.outPoint || opacityAt(l, t) < 10) { continue; }
+                var doc = textDocOf(l, t);
+                if (!doc || !/\S/.test(String(doc.text))) { continue; }
+                var b = layerBounds(comp, l, t, false);
+                if (b.empty) { continue; }
+                var src = l.sourceRectAtTime(t, false);
+                vis.push({ layer: l, b: b, px: src.height > 0 ? doc.fontSize * b.height / src.height : doc.fontSize, rotated: false });
+                try { vis[vis.length - 1].rotated = Math.abs(l.property("ADBE Transform Group").property("ADBE Rotate Z").valueAtTime(t, false)) > 0.5; } catch (eR) {}
+            }
+            for (i = 0; i < vis.length; i++) {
+                var v = vis[i], n = v.layer.name, B = v.b;
+                measured.push({ layer: n, time: r3(t), bounds: roundBox(B), textPx: Math.round(v.px * 10) / 10 });
+                if (B.left < -0.5 || B.top < -0.5 || B.right > comp.width + 0.5 || B.bottom > comp.height + 0.5) {
+                    add("clip" + v.layer.index, { type: "clipped", severity: "warn", layer: n, time: r3(t), detail: "'" + n + "' runs outside the frame while it should be readable",
+                        fix: "fitTextToBox { to: \"comp\", safeArea: " + frac + " } or move it" });
+                } else if (B.left < safe.left - 0.5 || B.top < safe.top - 0.5 || B.right > safe.right + 0.5 || B.bottom > safe.bottom + 0.5) {
+                    add("safe" + v.layer.index, { type: "outsideSafeArea", severity: "warn", layer: n, time: r3(t),
+                        detail: "'" + n + "' crosses the " + r3(frac * 100) + "% safe area by " + Math.round(Math.max(safe.left - B.left, safe.top - B.top, B.right - safe.right, B.bottom - safe.bottom)) + " px",
+                        fix: "alignLayers or fitTextToBox with safeArea: " + frac });
+                }
+                if (!v.rotated && v.px < minPx) {
+                    add("small" + v.layer.index, { type: "smallText", severity: "warn", layer: n, time: r3(t), detail: "'" + n + "' is about " + Math.round(v.px) + " px on screen; the minimum is " + Math.round(minPx) + " px",
+                        fix: "Make it larger or cut words" });
+                }
+                var off = (B.left + B.right) / 2 - comp.width / 2;
+                if (Math.abs(off) > 1.5 && Math.abs(off) <= tol) {
+                    add("center" + v.layer.index, { type: "almostCentred", severity: "info", layer: n, time: r3(t), detail: "'" + n + "' sits " + r3(off) + " px off the comp's vertical centre line",
+                        fix: "alignLayers { horizontal: \"center\" }" });
+                }
+                for (j = i + 1; j < vis.length; j++) {
+                    var C = vis[j].b, m = vis[j].layer.name;
+                    var ow = Math.min(B.right, C.right) - Math.max(B.left, C.left), oh = Math.min(B.bottom, C.bottom) - Math.max(B.top, C.top);
+                    if (ow > 0 && oh > 0 && ow * oh > 0.05 * Math.min(B.width * B.height, C.width * C.height)) {
+                        add("over" + v.layer.index + "_" + vis[j].layer.index, { type: "textOverlap", severity: "warn", layer: n, other: m, time: r3(t), detail: "'" + n + "' and '" + m + "' overlap at " + r3(t) + " s",
+                            fix: "Separate them (layoutTextStack), or stagger so one leaves before the other arrives" });
+                    }
+                    var dl = Math.abs(B.left - C.left), dc = Math.abs((B.left + B.right - C.left - C.right) / 2), dr = Math.abs(B.right - C.right);
+                    var best = Math.min(dl, dc, dr);
+                    if (best > 1.5 && best <= tol) {
+                        add("align" + v.layer.index + "_" + vis[j].layer.index, { type: "almostAligned", severity: "info", layer: n, other: m, time: r3(t),
+                            detail: "'" + n + "' and '" + m + "' miss a shared " + (best === dl ? "left edge" : (best === dr ? "right edge" : "centre")) + " by " + r3(best) + " px", fix: "alignLayers on both" });
+                    }
+                }
+            }
+        }
+        var warns = 0;
+        for (i = 0; i < issues.length; i++) { if (issues[i].severity === "warn") { warns++; } }
+        return ok({ composition: comp.name, textLayers: texts.length, checkedTimes: times, safeArea: frac, minTextPx: r3(minPx), warnings: warns, issues: issues, measured: measured,
+            note: "Only text layers of this comp are measured, not text inside precomps. Contrast and logos need a look at render-frame." });
+    });
+
+    // { comp..., start?, end? (default the whole comp; range: "workArea"), tolerance (default 0.5 = share of one frame's normal step), maxDepth (3) }
+    // A loop is seamless when the frame AFTER the last equals the first, and it leaves at the speed it arrived.
+    reg("checkLoop", function (args) {
+        var root = needComp(args);
+        var w = analysisWindow(root, args);
+        var tolerance = (args.tolerance !== undefined) ? args.tolerance : 0.5;
+        var maxDepth = (args.maxDepth !== undefined) ? args.maxDepth : 3;
+        var issues = [], unchecked = [], checked = 0;
+
+        function dist(p, q) { var s = 0; for (var i = 0; i < p.length; i++) { s += (p[i] - q[i]) * (p[i] - q[i]); } return Math.sqrt(s); }
+        function diff(p, q) { var o = []; for (var i = 0; i < p.length; i++) { o.push(p[i] - q[i]); } return o; }
+
+        function walk(comp, a, b, trail, depth) {
+            var fd = comp.frameDuration;
+            for (var i = 1; i <= comp.numLayers; i++) {
+                var l = comp.layer(i);
+                if (!l.enabled) { continue; }
+                try { if (l.guideLayer) { continue; } } catch (eG) {}
+                if (l.outPoint <= a || l.inPoint >= b) { continue; }
+                var where = trail + l.name;
+                var atStart = l.inPoint <= a + fd * 0.5, atEnd = l.outPoint >= b - fd * 0.5;
+                if (atStart !== atEnd && opacityAt(l, atStart ? a : b - fd) > 1) {
+                    issues.push({ type: "layerPops", severity: "warn", layer: where, detail: "Visible on the " + (atStart ? "first" : "last") + " frame but not on the " + (atStart ? "last" : "first") + " one",
+                        fix: "Trim it to cover the whole loop, or fade it to 0% before the seam" });
+                }
+                if (!atStart || !atEnd) { continue; }
+                var tracks = animatedTracks(l, 200);
+                for (var k = 0; k < tracks.length; k++) {
+                    var p = tracks[k].prop, v0, v0n, v1, v1p, prev, next;
+                    try {
+                        v0 = numericValue(p.valueAtTime(a, false)); v0n = numericValue(p.valueAtTime(a + fd, false));
+                        v1 = numericValue(p.valueAtTime(b, false)); v1p = numericValue(p.valueAtTime(b - fd, false));
+                    } catch (eV) { continue; }
+                    if (!v0 || !v1 || !v0n || !v1p) { continue; }
+                    checked++;
+                    var gap = diff(v1, v0), turns = false;
+                    if (tracks[k].kind === "rotation") {
+                        for (var g = 0; g < gap.length; g++) {
+                            var whole = Math.round(gap[g] / 360) * 360;
+                            if (whole !== 0) { turns = true; }
+                            gap[g] -= whole;
+                        }
+                    }
+                    var zero = []; for (var z = 0; z < gap.length; z++) { zero.push(0); }
+                    var jump = dist(gap, zero), still = STILL_PER_FRAME[tracks[k].kind];
+                    var into = diff(v1, v1p), out = diff(v0n, v0);
+                    var speed = Math.max(dist(into, zero), dist(out, zero));
+                    var name = tracks[k].path.join("/");
+                    if (jump > Math.max(still, speed * tolerance)) {
+                        var evo = p.name === "Evolution" || p.name === "Random Evolution";
+                        if (evo && Math.abs(gap[0] / 360 - Math.round(gap[0] / 360)) < 0.001) {
+                            unchecked.push({ layer: where, property: name, reason: "Evolution turns " + Math.round(gap[0] / 360) + "x: seamless only with Cycle Evolution on and its cycle dividing that number" });
+                            continue;
+                        }
+                        issues.push({ type: "valueJump", severity: "warn", layer: where, property: name, startValue: v0, seamValue: v1,
+                            detail: name + " jumps by " + r3(jump) + " at the seam (a normal step there is " + r3(speed) + ")",
+                            fix: "The value one frame after the last must equal the first: loopOut(\"cycle\") with matching end keys, or drive it from time % duration" });
+                    } else {
+                        var kick = dist(into, out);
+                        if (kick > Math.max(still, speed * tolerance)) {
+                            issues.push({ type: "speedJump", severity: "warn", layer: where, property: name,
+                                detail: name + " arrives at " + r3(dist(into, zero)) + " and leaves at " + r3(dist(out, zero)) + " per frame: the loop hitches" + (turns ? " although the rotation closes" : ""),
+                                fix: "Match the speed on both sides of the seam: linear for constant motion, or a sine built from whole cycles" });
+                        }
+                    }
+                }
+                var src = null; try { src = l.source; } catch (eS) {}
+                if (src && src instanceof CompItem) {
+                    var remap = false; try { remap = l.timeRemapEnabled; } catch (eT) {}
+                    if (remap || (l.stretch !== undefined && l.stretch !== 100)) { unchecked.push({ layer: where, reason: "precomp with time remap or stretch: run checkLoop on '" + src.name + "' itself" }); }
+                    else if (depth >= maxDepth) { unchecked.push({ layer: where, reason: "nested deeper than maxDepth" }); }
+                    else { walk(src, a - l.startTime, b - l.startTime, where + " > ", depth + 1); }
+                } else if (src && src instanceof FootageItem && src.mainSource && src.mainSource.isStill === false) {
+                    unchecked.push({ layer: where, reason: "video footage: check the rendered file with review-video { loop: true }" });
+                }
+                try {
+                    var fx = l.property("ADBE Effect Parade");
+                    for (var e = 1; fx && e <= fx.numProperties; e++) {
+                        if (/particle|partic|snow|rain|foam|shatter|bubbles|hair|echo|posterize time|noise hls auto|grain/i.test(fx.property(e).name + " " + fx.property(e).matchName)) {
+                            unchecked.push({ layer: where, property: fx.property(e).name, reason: "this effect runs on its own clock, so keyframes can't prove the seam" });
+                        }
+                    }
+                } catch (eF) {}
+            }
+        }
+        walk(root, w.a, w.b, "", 0);
+        return ok({ composition: root.name, start: w.a, end: w.b, frames: Math.round((w.b - w.a) / root.frameDuration), propertiesChecked: checked,
+            seamless: issues.length === 0 ? (unchecked.length ? "unproven" : true) : false, issues: issues, unchecked: unchecked,
+            next: issues.length ? undefined : "Confirm on the render: review-video { path, loop: true }" });
+    });
+
+    // First-party effects whose match names don't start with "ADBE " or "CC "
+    var BUNDLED_FX = "|APC CardDanceCam|APC CardWipeCam|APC Caustics|APC Colorama|APC Foam|APC Radio Waves|APC Shatter|APC Vegas|APC Wave World|CINEMA 4D Effect|" +
+        "CS BlockLoad|CS Color Neutralizer|CS CrossBlur|CS HexTile|CS Kernel|CS LineSweep|CS Threads|CS Vignette|CSRainfall|CSSnowfall|EXtractoR|IDentifier|" +
+        "ISL MochaShapeImporter|Keylight 906|SYNTHAP CF Color Finesse 2|VISINF Grain Duplication|VISINF Grain Implant|VISINF Grain Removal|";
+
+    // { comp..., target: "mogrt" (default) | "render" } — what will break on the editor's or render machine
+    reg("preflightDelivery", function (args) {
+        var comp = needComp(args);
+        var target = args.target || "mogrt";
+        if (target !== "mogrt" && target !== "render") { fail("target must be mogrt|render"); }
+        var mogrt = target === "mogrt";
+        var issues = [], footage = [], fonts = {}, fontList = [], seenComp = {}, seenItem = {}, seenFx = {}, comps = 0;
+        function add(sev, type, detail, fix, layer) { issues.push({ type: type, severity: sev, layer: layer || null, detail: detail, fix: fix }); }
+
+        function checkFootage(item, where) {
+            if (seenItem[item.id]) { return; }
+            seenItem[item.id] = true;
+            var file = null; try { file = item.file || (item.mainSource ? item.mainSource.file : null); } catch (e0) {}
+            if (item.footageMissing) { add("error", "missingFootage", "'" + item.name + "' is offline", "Relink with replaceFootageFile", where); return; }
+            if (!file) { return; }
+            var p = String(file.fsName), ext = extOf(p);
+            footage.push({ item: item.name, path: p });
+            if (/^(\/private)?\/tmp\/|^\/(private\/)?var\/folders\/|[\\\/]Temp[\\\/]/i.test(p)) {
+                add(mogrt ? "error" : "warn", "temporaryPath", "'" + item.name + "' is read from a temporary folder: " + p, "Copy it into the project folder and replaceFootageFile", where);
+            }
+            if (mogrt && /^(mov|avi|mxf|dxv|mkv|webm)$/.test(ext)) {
+                add("error", "riskyFootageFormat", "'" + item.name + "' is ." + ext + ": it can open offline in Premiere on Windows (Resolume DXV or another importer may have claimed it on this Mac)",
+                    "Convert to H.264 .mp4 (or a PNG sequence if it needs alpha) in the project folder, then replaceFootageFile", where);
+            }
+        }
+
+        function checkFont(layer, where) {
+            var doc = textDocOf(layer, layer.inPoint);
+            if (!doc) { return; }
+            var fo = null, name = doc.font; try { fo = doc.fontObject; } catch (eF) {}
+            if (fonts[name]) { return; }
+            fonts[name] = true;
+            var info = { postScriptName: name };
+            if (fo) { info.family = fo.familyName; info.style = fo.styleName; info.adobeFonts = !!fo.isFromAdobeFonts; info.substituted = !!fo.isSubstitute; }
+            else {
+                try { if (app.fonts.getFontsByPostScriptName(name).length === 0) { info.substituted = true; } } catch (eG) {}
+            }
+            fontList.push(info);
+            if (info.substituted) { add("error", "missingFont", "'" + name + "' is not installed here; After Effects shows a substitute", "Install or activate the font, then reopen the project", where); }
+            else if (mogrt && info.adobeFonts === false) { add("warn", "fontNotEmbedded", "'" + name + "' is not an Adobe font, so the .mogrt does not carry it", "Tell the editor to install it before importing", where); }
+        }
+
+        function walk(c, trail) {
+            if (seenComp[c.id]) { return; }
+            seenComp[c.id] = true; comps++;
+            for (var i = 1; i <= c.numLayers; i++) {
+                var l = c.layer(i), where = trail + l.name;
+                if (l instanceof TextLayer) { checkFont(l, where); }
+                var src = null; try { src = l.source; } catch (eS) {}
+                if (src && src instanceof CompItem) { walk(src, where + " > "); }
+                else if (src && src instanceof FootageItem) { checkFootage(src, where); }
+                try {
+                    var fx = l.property("ADBE Effect Parade");
+                    for (var e = 1; fx && e <= fx.numProperties; e++) {
+                        var mn = fx.property(e).matchName;
+                        if (/^(ADBE |CC |Pseudo\/)/.test(mn) || BUNDLED_FX.indexOf("|" + mn + "|") >= 0 || seenFx[mn]) { continue; }
+                        seenFx[mn] = true;
+                        add(mogrt ? "error" : "warn", "thirdPartyEffect", "'" + fx.property(e).name + "' (" + mn + ") is a plug-in the other machine may not have",
+                            "Rebuild it with built-in effects or pre-render the layer", where);
+                    }
+                } catch (eF) {}
+                var errs = [];
+                try { walkExpressions(l, [], errs, true); } catch (eX) {}
+                for (var x = 0; x < errs.length; x++) { add("error", "expressionError", errs[x].path.join("/") + ": " + errs[x].error, "Fix or remove the expression", where); }
+            }
+        }
+        walk(comp, "");
+
+        var controls = [];
+        if (mogrt) {
+            var n = 0; try { n = comp.motionGraphicsTemplateControllerCount; } catch (eN) {}
+            for (var q = 1; q <= n; q++) { try { controls.push(comp.getMotionGraphicsTemplateControllerName(q)); } catch (eQ) {} }
+            if (!n) { add("error", "noControls", "Nothing is exposed in Essential Graphics, so the editor can't change anything", "addToEssentialGraphics for each field"); }
+            var tn = ""; try { tn = comp.motionGraphicsTemplateName; } catch (eT) {}
+            if (!tn || /^untitled/i.test(tn)) { add("warn", "noTemplateName", "The template has no name", "exportMogrt { templateName }"); }
+            var prot = 0;
+            try { var mp = comp.markerProperty; for (var m = 1; m <= mp.numKeys; m++) { if (mp.keyValue(m).protectedRegion) { prot++; } } } catch (eM) {}
+            if (!prot) { add("warn", "noProtectedRegion", "No protected regions: stretching the clip in Premiere also stretches the in and out animations", "addProtectedRegion for the intro and the outro"); }
+            if (parseInt(app.version, 10) >= 27) { add("info", "newVersion", "After Effects " + app.version + ": Premiere older than this major version can't open the .mogrt", "Export from After Effects 2026 if the editors are on Premiere 2026"); }
+        }
+        var errors = 0, warns = 0;
+        for (var k = 0; k < issues.length; k++) { if (issues[k].severity === "error") { errors++; } else if (issues[k].severity === "warn") { warns++; } }
+        return ok({ composition: comp.name, target: target, ready: errors === 0, errors: errors, warnings: warns, issues: issues,
+            fonts: fontList, footage: footage, controls: controls, compsChecked: comps });
+    });
+
+    // { comp..., start, end, comment? } — comp marker Premiere never time-stretches (.mogrt intros and outros)
+    reg("addProtectedRegion", function (args) {
+        var comp = needComp(args);
+        var a = parseFloat(args.start), b = parseFloat(args.end);
+        if (isNaN(a) || isNaN(b) || b <= a || a < 0 || b > comp.duration + 0.0001) { fail("Provide 'start' and 'end' in seconds, inside the comp, end after start"); }
+        return undo("addProtectedRegion", function () {
+            var mv = new MarkerValue(args.comment || "protected");
+            mv.duration = b - a;
+            mv.protectedRegion = true;
+            comp.markerProperty.setValueAtTime(a, mv);
+            return ok({ message: "Protected region added", composition: comp.name, start: a, end: b });
+        });
+    });
+
+    // ==================== TYPE AND 3D (newer After Effects APIs) ====================
+
+    function fontAxes(fo) {
+        var out = [], raw = null;
+        try { raw = fo ? fo.designAxesData : null; } catch (e) {}
+        for (var i = 0; raw && i < raw.length; i++) {
+            var x = raw[i];
+            // the scripting guide says min/max/default, Adobe's help page minValue/maxValue/defaultValue
+            out.push({ tag: x.tag, name: x.name, min: x.min !== undefined ? x.min : x.minValue, max: x.max !== undefined ? x.max : x.maxValue,
+                defaultValue: x["default"] !== undefined ? x["default"] : x.defaultValue });
+        }
+        return out;
+    }
+
+    // { comp..., layer... } = axes of that layer's font; { query? } = installed variable fonts
+    reg("listFontAxes", function (args) {
+        if (args.layerName || args.layerIndex !== undefined) {
+            var comp = needComp(args), layer = needLayer(comp, args), doc = textDocOf(layer, layer.inPoint);
+            if (!doc) { fail("'" + layer.name + "' is not a text layer"); }
+            var axes = fontAxes(doc.fontObject);
+            return ok({ layer: layer.name, font: doc.font, variable: axes.length > 0, axes: axes });
+        }
+        if (!app.fonts) { fail("Needs After Effects 24 or newer"); }
+        var groups = app.fonts.fontsWithDefaultDesignAxes || [], out = [], q = args.query ? String(args.query).toLowerCase() : null;
+        for (var i = 0; i < groups.length; i++) {
+            var f = groups[i];
+            if (f && f.length !== undefined && !f.postScriptName) { f = f[0]; }
+            if (!f || (q && String(f.familyName).toLowerCase().indexOf(q) < 0)) { continue; }
+            out.push({ family: f.familyName, style: f.styleName, postScriptName: f.postScriptName, axes: fontAxes(f) });
+        }
+        return ok({ count: out.length, fonts: out });
+    });
+
+    // { comp..., layer..., axis: "wght", from, to?, start?, duration? (0.8), mode: "layer" (default) | "characters", keys? [{time, value}], name? }
+    // "layer" keyframes the axis for the whole text; "characters" sweeps it through the text with a range selector.
+    reg("animateFontAxis", function (args) {
+        var comp = needComp(args), layer = needLayer(comp, args);
+        if (!(layer instanceof TextLayer)) { fail("'" + layer.name + "' is not a text layer"); }
+        var doc = textDocOf(layer, layer.inPoint), axes = fontAxes(doc.fontObject), axis = null, tags = [], i;
+        var tag = args.axis || "wght", mode = args.mode || "layer";
+        for (i = 0; i < axes.length; i++) { tags.push(axes[i].tag); if (axes[i].tag === tag) { axis = axes[i]; } }
+        if (!axes.length) { fail("'" + doc.font + "' is not a variable font; listFontAxes shows the installed ones"); }
+        if (!axis) { fail("'" + doc.font + "' has no '" + tag + "' axis; it has: " + tags.join(", ")); }
+        if (mode !== "layer" && mode !== "characters") { fail("mode must be layer|characters"); }
+        var keys = args.keys, start = (args.start !== undefined) ? args.start : layer.inPoint, dur = args.duration || 0.8;
+        if (!keys || !keys.length) {
+            if (args.from === undefined) { fail("Provide 'from' (and 'to'), or 'keys'"); }
+            keys = [{ time: start, value: args.from }];
+            if (args.to !== undefined) { keys.push({ time: start + dur, value: args.to }); }
+        }
+        for (i = 0; i < keys.length; i++) {
+            if (keys[i].value < axis.min || keys[i].value > axis.max) { fail(tag + " " + keys[i].value + " is outside this font's range " + axis.min + "–" + axis.max); }
+        }
+        if (mode === "characters" && args.keys) { fail("mode characters takes from/start/duration, not keys"); }
+        return undo("animateFontAxis", function () {
+            var an = layer.property("ADBE Text Properties").property("ADBE Text Animators").addProperty("ADBE Text Animator");
+            an.name = args.name || ("Axis " + tag);
+            var animName = an.name;
+            var props = an.property("ADBE Text Animator Properties");
+            if (typeof props.addVariableFontAxis !== "function") { an.remove(); fail("Needs After Effects 26.0 or newer (this is " + app.version + ")"); }
+            var target = props.addVariableFontAxis(tag), animated = [];
+            if (mode === "layer") {
+                if (keys.length === 1) { target.setValue(keys[0].value); }
+                else { for (var k = 0; k < keys.length; k++) { target.setValueAtTime(keys[k].time, keys[k].value); } animated = pathString(target); }
+            } else {
+                // characters not yet passed by the selector show `from`; behind it the text returns to its own setting
+                target.setValue(keys[0].value);
+                var sel = layer.property("ADBE Text Properties").property("ADBE Text Animators").property(animName).property("ADBE Text Selectors").addProperty("ADBE Text Selector");
+                var st = sel.property("ADBE Text Percent Start");
+                st.setValueAtTime(start, 0); st.setValueAtTime(start + dur, 100);
+                animated = pathString(st);
+            }
+            return ok({ message: "Variable font axis '" + tag + "' added", layer: layer.name, animator: animName, mode: mode, keyedPath: animated,
+                next: animated.length ? "Shape it with applyEasing on keyedPath. Changing weight or width reflows the text: check the widest moment with lintLayout" : undefined });
+        });
+    });
+
+    // { comp..., layer..., ranges: [{ match: "word" (with occurrence?) | start, end (0-based, end exclusive), font?, fontSize?, fillColor?, tracking?, baselineShift?, fauxBold?, fauxItalic?, strokeColor?, strokeWidth? }] }
+    // Styles parts of one text layer (After Effects 24.3+), so mixed weights and colours stay a single editable line.
+    reg("styleTextRange", function (args) {
+        var comp = needComp(args), layer = needLayer(comp, args);
+        if (!(layer instanceof TextLayer)) { fail("'" + layer.name + "' is not a text layer"); }
+        if (!args.ranges || !args.ranges.length) { fail("Provide 'ranges'"); }
+        var prop = textDocProp(layer), doc = prop.value;
+        if (prop.numKeys > 0) { fail("Source Text is keyframed; styleTextRange works on unkeyed text"); }
+        if (typeof doc.characterRange !== "function") { fail("Needs After Effects 24.3 or newer (this is " + app.version + ")"); }
+        var text = String(doc.text), spans = [], simple = ["font", "fontSize", "tracking", "baselineShift", "fauxBold", "fauxItalic"], i;
+        for (i = 0; i < args.ranges.length; i++) {
+            var r = args.ranges[i], a, b;
+            if (r.match !== undefined) {
+                var needle = String(r.match), at = -1;
+                if (!needle.length) { fail("ranges[" + i + "].match is empty"); }
+                for (var o = 0; o < (r.occurrence || 1); o++) { at = text.indexOf(needle, at + 1); if (at < 0) { break; } }
+                if (at < 0) { fail("'" + needle + "' not found in '" + text + "'"); }
+                a = at; b = at + needle.length;
+            } else { a = r.start; b = r.end; }
+            if (a === undefined || b === undefined || a < 0 || b <= a || b > text.length) { fail("ranges[" + i + "] is outside the text (0–" + text.length + ")"); }
+            if (r.font && app.fonts && app.fonts.getFontsByPostScriptName(r.font).length === 0) { fail("Font '" + r.font + "' is not installed; use a PostScript name"); }
+            spans.push([a, b]);
+        }
+        return undo("styleTextRange", function () {
+            var out = [];
+            for (var s = 0; s < spans.length; s++) {
+                var R = args.ranges[s], cr = doc.characterRange(spans[s][0], spans[s][1]);
+                for (var p = 0; p < simple.length; p++) { if (R[simple[p]] !== undefined) { cr[simple[p]] = R[simple[p]]; } }
+                if (R.fillColor) { cr.applyFill = true; cr.fillColor = R.fillColor; }
+                if (R.strokeColor) { cr.applyStroke = true; cr.strokeColor = R.strokeColor; }
+                if (R.strokeWidth !== undefined) { cr.strokeWidth = R.strokeWidth; }
+                out.push({ start: spans[s][0], end: spans[s][1], text: text.substring(spans[s][0], spans[s][1]) });
+            }
+            prop.setValue(doc);
+            return ok({ message: "Styled " + out.length + " range(s)", layer: layer.name, ranges: out });
+        });
+    });
+
+    // { comp..., type: cube|sphere|plane|torus|cone|cylinder, name?, options? {width, radius, ...}, bevel? {radius, sides}, position?, orientation? }
+    reg("createParametricMesh", function (args) {
+        var comp = needComp(args);
+        if (typeof ParametricMeshType === "undefined" || typeof comp.layers.addParametricMesh !== "function") { fail("Needs After Effects 26.3 or newer (this is " + app.version + ")"); }
+        var type = String(args.type || "cube").toUpperCase();
+        if (!/^(CUBE|SPHERE|PLANE|TORUS|CONE|CYLINDER)$/.test(type)) { fail("type must be cube|sphere|plane|torus|cone|cylinder"); }
+        if (args.bevel && !/^(CUBE|CONE|CYLINDER)$/.test(type)) { fail("Only cube, cone and cylinder can be bevelled"); }
+        return undo("createParametricMesh", function () {
+            var l = comp.layers.addParametricMesh(args.name || type.toLowerCase(), ParametricMeshType[type]);
+            var applied = [], failed = [];
+            function setAll(group, label, vals) {
+                for (var key in vals) {
+                    if (!vals.hasOwnProperty(key)) { continue; }
+                    try {
+                        var cur = group[key];
+                        if (cur === undefined || cur === null) { throw new Error("no such option"); }
+                        // animatable Property on some options, plain value on others
+                        if (typeof cur.setValue === "function") { cur.setValue(vals[key]); } else { group[key] = vals[key]; }
+                        applied.push(label + "." + key);
+                    } catch (e) { failed.push({ option: label + "." + key, error: e.toString() }); }
+                }
+            }
+            if (args.options) { setAll(l.parametricMeshOptions, "options", args.options); }
+            if (args.bevel) { setAll(l.parametricBevelOptions, "bevel", args.bevel); }
+            var tg = l.property("ADBE Transform Group");
+            if (args.position) { tg.property("ADBE Position").setValue(args.position); }
+            if (args.orientation) { tg.property("ADBE Orientation").setValue(args.orientation); }
+            var warnings = [];
+            if (comp.renderer === "ADBE Advanced 3d" || comp.renderer === "ADBE Ernst") { warnings.push("The comp uses the " + (comp.renderer === "ADBE Ernst" ? "Cinema 4D" : "Classic 3D") + " renderer; meshes need Advanced 3D (Composition Settings > 3D Renderer)"); }
+            return ok({ message: "Mesh created", layer: { name: l.name, index: l.index }, applied: applied, failed: failed, warnings: warnings });
+        });
+    });
+
+    // { comp..., layer..., matteLayer: name|index, type: alpha|alphaInverted|luma|lumaInverted, hideMatte? } or { ..., remove: true }
+    // Any layer can be the matte (After Effects 23+); it doesn't have to sit directly above.
+    reg("setTrackMatte", function (args) {
+        var comp = needComp(args), layer = needLayer(comp, args);
+        if (typeof layer.setTrackMatte !== "function") { fail("Needs After Effects 23 or newer, and a layer with video"); }
+        return undo("setTrackMatte", function () {
+            if (args.remove) { layer.removeTrackMatte(); return ok({ message: "Track matte removed", layer: layer.name }); }
+            if (args.matteLayer === undefined) { fail("Provide 'matteLayer' (name or index)"); }
+            var byIndex = typeof args.matteLayer === "number";
+            var matte = findLayerInComp(comp, byIndex ? args.matteLayer : undefined, byIndex ? undefined : args.matteLayer);
+            if (!matte) { fail("Matte layer not found: " + args.matteLayer); }
+            if (matte.index === layer.index) { fail("A layer can't be its own matte"); }
+            var types = { alpha: TrackMatteType.ALPHA, alphaInverted: TrackMatteType.ALPHA_INVERTED, luma: TrackMatteType.LUMA, lumaInverted: TrackMatteType.LUMA_INVERTED };
+            var tt = types[args.type || "alpha"];
+            if (tt === undefined) { fail("type must be alpha|alphaInverted|luma|lumaInverted"); }
+            layer.setTrackMatte(matte, tt);
+            if (args.hideMatte !== undefined) { matte.enabled = !args.hideMatte; }
+            return ok({ message: "Track matte set", layer: layer.name, matte: matte.name, type: args.type || "alpha" });
+        });
+    });
+
     // ==================== BUILD DRY RUN ====================
     // Checks a buildComposition spec without touching the project.
     function dryRunBuild(spec) {

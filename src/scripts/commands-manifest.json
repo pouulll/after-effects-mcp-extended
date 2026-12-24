@@ -90,5 +90,14 @@
   "applyEasing",
   "checkpoint",
   "listCheckpoints",
-  "revertToCheckpoint"
+  "revertToCheckpoint",
+  "lintLayout",
+  "checkLoop",
+  "preflightDelivery",
+  "addProtectedRegion",
+  "listFontAxes",
+  "animateFontAxis",
+  "styleTextRange",
+  "createParametricMesh",
+  "setTrackMatte"
 ]
